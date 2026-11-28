@@ -10,6 +10,8 @@
 // Game days: Ohio State's home games at Ohio Stadium (football) and the Schottenstein Center (men's ice hockey, men's
 // and women's basketball), from ESPN's public schedule API (CORS open, called directly). On a game day the venue gets a
 // score chip and the status line the score, polled every 30 s while a game is on (ESPN's one-game scoreboard, ~2 KB).
+// The chip goes the evening after the final, unless app.events.keepFinal holds it up longer (rivalry.js, after a win
+// over Michigan).
 // On the map: tailgate canopies with grills and smoke in the lots round the stadium from about five hours before
 // kickoff, streams of fans walking to the venue on the footpaths in the last two hours, the stands filling with colour,
 // the band on the field before kickoff and at halftime, light over the field at night, and the exodus after the final.
@@ -920,6 +922,20 @@ export async function init(app) {
   // ---------------------------------------------------------------- which games matter now
   let active = [];     // games whose day it is (one per venue), most relevant first
   let lastGameKey = "";
+  // Finals whose chip stays over the venue after the day is done (app.events.keepFinal). Only the chip: the crowds,
+  // tents and lights still go home that evening.
+  const keptFinals = [];   // { test(game) → bool, until: ms }
+  let held = [];           // such games now, one per venue that has no game of its own today
+  const keptNow = new Set();   // every game kept now, those still among today's included
+  function kept(g, now) {
+    const t = now.getTime();
+    if (!keptFinals.some((k) => t < k.until) || stateOf(g, now).state !== "post") return false;
+    const sc = scoreOf(g, now);
+    if (!sc) return false;
+    const info = { id: g.id, sport: g.key, date: new Date(g.date), venue: g.venue,
+      home: { abbr: g.home.abbr, name: g.home.name, score: sc[0] }, away: { abbr: g.away.abbr, name: g.away.name, score: sc[1] } };
+    return keptFinals.some((k) => { try { return t < k.until && !!k.test(info); } catch { return false; } });
+  }
   function refreshGames() {
     const now = app.now(), t = now.getTime(), today = dayKey(now);
     const byVenue = new Map();
@@ -933,11 +949,22 @@ export async function init(app) {
       if (!cur || rank < cur.rank || (rank === cur.rank && Math.abs(K - t) < Math.abs(cur.g.date.getTime() - t))) byVenue.set(g.venue, { g, rank });
     }
     active = [...byVenue.values()].sort((a, b) => a.rank - b.rank).map((v) => v.g);
+    held = [];
+    keptNow.clear();
+    if (keptFinals.length) {
+      const taken = new Set(active.map((g) => g.venue));
+      for (let i = games.length - 1; i >= 0; i--) {   // the latest first
+        const g = games[i];
+        if (!kept(g, now)) continue;
+        keptNow.add(g);
+        if (!taken.has(g.venue)) { held.push(g); taken.add(g.venue); }
+      }
+    }
     gameChanged();
   }
   function gameChanged() {
     const now = app.now();
-    const key = active.map((g) => { const s = scoreOf(g, now); const st = stateOf(g, now); return `${g.id}:${st.state}:${st.detail}:${s ? s.join("-") : ""}`; }).join("|");
+    const key = active.concat(held).map((g) => { const s = scoreOf(g, now); const st = stateOf(g, now); return `${g.id}:${st.state}:${st.detail}:${s ? s.join("-") : ""}`; }).join("|");
     if (key === lastGameKey) return;
     lastGameKey = key;
     updateGameStatus();
@@ -973,19 +1000,19 @@ export async function init(app) {
     const now = app.now(), st = stateOf(g, now), sc = scoreOf(g, now);
     const v = venues[g.venue];
     const side = (T, s) => `<div class="gd-team"><span class="gd-sw" style="--c:${esc(T.color)};--c2:${esc(T.alt)}"></span><span class="gd-name">${esc(T.name)}</span><span class="gd-score">${s == null ? "" : esc(s)}</span></div>`;
-    const status = st.state === "pre" ? `${dayName(g.date, now)} · ${hm(g.date)}${g.tv ? ` · ${esc(g.tv)}` : ""}` : st.state === "in" ? `<span class="gd-live" aria-hidden="true"></span>${esc(st.detail)}` : "Final";
-    const K = g.date.getTime(), t = now.getTime();
+    const status = st.state === "pre" ? `${dayName(g.date, now)} · ${hm(g.date)}${g.tv ? ` · ${esc(g.tv)}` : ""}` : st.state === "in" ? `<span class="gd-live" aria-hidden="true"></span>${esc(st.detail)}` : esc(finalLine(g, now));
+    const K = g.date.getTime(), t = now.getTime(), over = st.state === "post" && t > (st.endAt || K + g.sp.dur * MIN) + 3 * HOUR;
     let note = "";
     if (g.key === "football") {
       if (st.state === "pre") note = t < K - 5 * HOUR ? "Tailgates fill the lots round the stadium from about five hours before kickoff." : t < K - 2 * HOUR ? "Tailgates are going in the lots round the stadium; the crowds start heading in about two hours before kickoff." : "Fans are streaming into the Horseshoe.";
       else if (st.state === "in") note = st.half ? "Halftime: the band is on the field." : "The Horseshoe is full.";
-      else note = "The crowds are heading home.";
+      else note = over ? "" : "The crowds are heading home.";
     } else {
-      note = st.state === "pre" ? "Fans head to the arena in the hour before the start." : st.state === "in" ? "The arena is full." : "The crowd is heading out.";
+      note = st.state === "pre" ? "Fans head to the arena in the hour before the start." : st.state === "in" ? "The arena is full." : over ? "" : "The crowd is heading out.";
     }
     const simNote = st.sim && (simulated || g.mock) ? `<p class="gd-sim">${g.mock ? "A mock game for testing" : "The clock is simulated"}: the score is made up.</p>` : "";
     const body = `<div class="gd-card"><div class="gd-board">${side(g.away, sc ? sc[1] : null)}${side(g.home, sc ? sc[0] : null)}</div>` +
-      `<div class="gd-status">${status}</div><p class="gd-note">${esc(note)}</p>${simNote}` +
+      `<div class="gd-status">${status}</div>${note ? `<p class="gd-note">${esc(note)}</p>` : ""}${simNote}` +
       (g.link ? `<a class="ev-link" href="${esc(g.link)}" target="_blank" rel="noopener noreferrer">Game page on ESPN<span aria-hidden="true"> ↗</span></a>` : "") +
       `<p class="ev-src">Schedule and scores: ESPN. Unofficial.</p></div>`;
     if (refresh && gameCardH && gameCardH.open && openGame === g.id) { gameCardH.update({ body }); return; }
@@ -996,11 +1023,13 @@ export async function init(app) {
   }
 
   // ---------------------------------------------------------------- the score chip over the venue
+  // "Final", and on a later day (a kept final) which day: "Final · Sat, Nov 28"
+  const finalLine = (g, now) => (dayKey(g.date) === dayKey(now) ? "Final" : `Final · ${dayName(g.date, now)}`);
   const chipCache = new Map();    // game id → { cv, w, h, key }
   const CHIPS = [];               // per frame: { g, x0, y0, x1, y1 }
   function chipCanvas(g, now) {
     const st = stateOf(g, now), sc = scoreOf(g, now);
-    const line2 = st.state === "pre" ? (dayKey(g.date) === dayKey(now) ? `${g.sp.short} · ${hm(g.date)}` : `${dayName(g.date, now)} ${hm(g.date)}`) : st.state === "in" ? st.detail : "Final";
+    const line2 = st.state === "pre" ? (dayKey(g.date) === dayKey(now) ? `${g.sp.short} · ${hm(g.date)}` : `${dayName(g.date, now)} ${hm(g.date)}`) : st.state === "in" ? st.detail : finalLine(g, now);
     const key = `${sc ? sc.join("-") : ""}|${line2}|${dark() ? 1 : 0}|${view.dpr}`;
     const c = chipCache.get(g.id);
     if (c && c.key === key) return c;
@@ -1043,20 +1072,23 @@ export async function init(app) {
   }
   function drawChips(ctx, f) {
     CHIPS.length = 0;
-    if (!active.length) return;
     const now = f.now;
     for (const g of active) {
-      const v = venues[g.venue];
-      if (!v) continue;
       const st = stateOf(g, now);
-      if (st.state === "post" && now.getTime() > st.endAt + 3 * HOUR) continue;
-      const [px, py] = view.groundToScreen(v.x, v.y, v.h + 6);
-      const c = chipCanvas(g, now);
-      const x0 = Math.round(px - c.w / 2), y0 = Math.round(py - c.h - 8 - Math.min(40, view.s * 8));
-      if (x0 > view.w || y0 > view.h || x0 + c.w < 0 || y0 + c.h < 0) continue;
-      ctx.drawImage(c.cv, x0, y0, c.w, c.h);
-      CHIPS.push({ g, x0, y0, x1: x0 + c.w, y1: y0 + c.h });
+      if (st.state === "post" && now.getTime() > st.endAt + 3 * HOUR && !keptNow.has(g)) continue;
+      drawChip(ctx, g, now);
     }
+    for (const g of held) drawChip(ctx, g, now);
+  }
+  function drawChip(ctx, g, now) {
+    const v = venues[g.venue];
+    if (!v) return;
+    const [px, py] = view.groundToScreen(v.x, v.y, v.h + 6);
+    const c = chipCanvas(g, now);
+    const x0 = Math.round(px - c.w / 2), y0 = Math.round(py - c.h - 8 - Math.min(40, view.s * 8));
+    if (x0 > view.w || y0 > view.h || x0 + c.w < 0 || y0 + c.h < 0) return;
+    ctx.drawImage(c.cv, x0, y0, c.w, c.h);
+    CHIPS.push({ g, x0, y0, x1: x0 + c.w, y1: y0 + c.h });
   }
 
   // ============================================================================================== the game-day scene
@@ -1965,6 +1997,9 @@ export async function init(app) {
     },
     openEvent: (id) => openEventById(id),
     openList, openGame: (id) => { const g = games.find((x) => x.id === id) || active[0]; if (g) openGameCard(g, true); },
+    // keep the chip of a final over its venue until a moment (ms): test({ id, sport, date, venue, home, away }) → bool,
+    // home and away being { abbr, name, score }
+    keepFinal: (test, until) => { if (typeof test === "function" && +until > 0) { keptFinals.push({ test, until: +until }); refreshGames(); } },
   };
 
   // go: the calendar now, the schedules a moment later (the map's tiles come first)
