@@ -280,6 +280,9 @@ export function init(app) {
     const weekend = t.dow === 0 || t.dow === 6;
     carFactor = curve(weekend ? CARS_WEEKEND : CARS_WEEKDAY, t.h);
     peopleFactor = curve(weekend ? PEOPLE_WEEKEND : PEOPLE_WEEKDAY, t.h);
+    // the academic calendar (calendar.js): fewer by day and more late in finals week, far fewer over the break
+    const cal = app.calendar;
+    if (cal && cal.walkers > 0) peopleFactor *= cal.walkers;
     dogHour = t.h;
     {
       // fewer dogs out in heavy rain or a storm; a little rain or snow hardly stops them
@@ -291,7 +294,7 @@ export function init(app) {
     }
     // class changes: the paths fill from ~:50 to ~:10 past the hour on teaching days
     classChange = 0;
-    if (!weekend && t.h >= 7.8 && t.h < 18.3) {
+    if (!weekend && t.h >= 7.8 && t.h < 18.3 && !(cal && cal.classes === false)) {
       const m = (t.h % 1) * 60;
       const bump = m >= 48 ? (m - 48) / 12 : m < 12 ? 1 - m / 12 : 0;
       classChange = 2.2 * Math.sin((Math.PI / 2) * Math.min(1, bump * 1.4));
@@ -308,8 +311,10 @@ export function init(app) {
     // with "Real sky & weather" off the map is drawn in daylight, where beams and lamps would only be white smudges
     night = app.layerEnabled("sky") ? Math.max(0, Math.min(1, Math.max(n, murk))) : 0;
   }
-  // a switched layer (the sky) takes effect at once, not at the next once-a-second reading
+  // a switched layer (the sky) takes effect at once, not at the next once-a-second reading; so does a jump of the
+  // clock (app.setClock): the traffic and the crowds then thin out or fill in toward the new hour's numbers
   app.on("layers", () => { clockAt = -1e9; });
+  app.on("clock", () => { clockAt = -1e9; });
 
   // ================================================================================================ cars
   const CAP = 1024;
@@ -2407,6 +2412,55 @@ export function init(app) {
   Object.defineProperty(life, "debug", { enumerable: false });
   app.life = life;
 
+  // ---------------------------------------------------------------- finding them (ui/seek.js: "A delivery robot", "Dogs")
+  // The robots' places are worked out from the clock along their routes (locateRover), so they can be found anywhere;
+  // aimed where each will be when the glide lands. Dogs are drawn at random as walkers come into the view, so only the
+  // ones out round the view now can be named.
+  addFinder(app, {
+    id: "robots", label: "A delivery robot", layers: ["robots"], rarity: 0.3,
+    words: ["robot", "robots", "delivery robot", "delivery robots", "food delivery", "food robot", "rover", "avride"],
+    find() {
+      if (!Wk || !app.layerEnabled("robots")) return [];
+      readClock(); clockAt = performance.now();
+      if (!deliveryHours) return [];
+      rovers ??= makeRovers(Wk, geo, e => ROVER_PATHS.has(PATH_NAMES[Wk.eCls[e]]) && !insideOf(Wk, e, solids));
+      return rovers.map((r, k) => {
+        const T = simT + 2.5, phase = (T + r.offset) % (2 * r.legTime), back = phase >= r.legTime;
+        locateRover(r, T);
+        linkPoint(Wk, r.link, r.s, 0);
+        const to = back ? r.route.pickup : r.route.dropoff;
+        return { x: PX, y: PY, z: 0, key: `rover${k}`, title: "A delivery robot", what: r.moving ? `on its way to ${to}` : `waiting at ${to}`, where: "", scale: 10,
+          open: () => { if (!visibleRovers.includes(r)) return false; roverCard = openRoverCard(app, r); return true; } };
+      });
+    },
+  });
+  addFinder(app, {
+    id: "dogs", label: "Dogs", layers: ["people"], rarity: 0.25,
+    words: ["dog", "dogs", "puppy", "puppies", "doggo", "pup", "pups", "dog walk", "dog walker"],
+    find() {
+      if (!app.layerEnabled("people")) return [];
+      const out = [];
+      for (let i = 0; i < nPeople; i++) {
+        if (!pDog[i] || pDead[i] || dShow[i] < 0.5) continue;
+        const id = dId[i], d = BREEDS[dBreed[i]].d;
+        const x = dX[i], y = dY[i];
+        out.push({ x, y, z: 0, key: `dog${id}`, title: "A dog", what: `${d}, out for a walk`, scale: 13,
+          open: () => {
+            // its walk may have ended on the way: then the nearest dog still out close by
+            let k = findDog(id) < 0 ? -1 : id, best = 60;
+            if (k < 0) for (let j = 0; j < nPeople; j++) {
+              if (!pDog[j] || pDead[j] || dShow[j] < 0.5) continue;
+              const m = Math.hypot(dX[j] - x, dY[j] - y);
+              if (m < best) { best = m; k = dId[j]; }
+            }
+            if (k < 0) return false;
+            openDogCard(k); return !!dogCard.h;
+          } });
+      }
+      return out;
+    },
+  });
+
   // ---------------------------------------------------------------- a dog's card
   // A click on a dog (or on the human at the other end of its leash) opens its card: its name, what it looks like it
   // might be, a rating, how many lamp posts it has sniffed today, and what it is up to, live. All of it comes from the
@@ -3228,6 +3282,15 @@ export function localTime(d) {
   }
   return { h: d.getHours() + d.getMinutes() / 60, dow: d.getDay() };
 }
+// A whimsy module says where its scenes are now, anywhere on the map (ARCHITECTURE.md, "Finding life"): the finders live
+// in app.whimsy.finders, whichever module loads first (ui/seek.js reads them and also sets app.whimsy.addFinder).
+export function addFinder(app, finder) {
+  const w = (app.whimsy = app.whimsy || {});
+  const list = (w.finders = w.finders || []);
+  if (finder && finder.id && typeof finder.find === "function" && !list.some((f) => f.id === finder.id)) list.push(finder);
+}
+// small numbers in words, for a finder's "three out"
+export const countWord = (n) => ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"][n] || String(n);
 // the sun's altitude (degrees) for a moment and place: a low-precision almanac, plenty for "is it dark?"
 function sunAltitude(date, lat, lon) {
   const rad = Math.PI / 180, d = date.getTime() / 86400000 - 10957.5;

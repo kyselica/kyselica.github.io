@@ -1,0 +1,1 @@
+{"about":"Which live feeds this host's api/ serves. A plain static host (GitHub Pages) has none, so the map uses its saved events and leaves aircraft off without asking; tools/serve.mjs and functions/api/feeds.js answer true where the feeds exist.","planes":false,"events":false}

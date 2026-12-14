@@ -21,12 +21,46 @@ export async function createApp({ canvas, dataUrl = "data/campus.json" }) {
   const view = new View(canvas, geo);
 
   // ---------------------------------------------------------------- time (?time=2026-11-22T19:30&speed=60 for testing)
+  // The campus clock reads t0 + (Date.now() − r0) · speed. The URL sets where it starts; app.setClock() moves it at
+  // runtime (the campus clock panel, ui/clock.js) and emits "clock". `fixed`: a time was set (?time= or setClock);
+  // `simulated`: anything about the clock differs from the real one (as before: ?time= or ?speed= present at all).
   const realT0 = Date.now();
   const tOverride = params.get("time") ? new Date(params.get("time")).getTime() : NaN;
   // ?speed=0 freezes the clock (so `+x || 1` won't do); anything unparsable runs at 1×
   const sp = params.get("speed") == null || params.get("speed") === "" ? NaN : +params.get("speed");
-  const speed = Number.isFinite(sp) ? Math.max(0, sp) : 1;
-  const now = () => new Date((Number.isFinite(tOverride) ? tOverride : realT0) + (Date.now() - realT0) * speed);
+  const clk = {
+    t0: Number.isFinite(tOverride) ? tOverride : realT0, r0: realT0, speed: Number.isFinite(sp) ? Math.max(0, sp) : 1,
+    fixed: Number.isFinite(tOverride), simulated: params.has("time") || params.has("speed"), ver: 0,
+  };
+  const nowMs = () => clk.t0 + (Date.now() - clk.r0) * clk.speed;
+  const now = () => new Date(nowMs());
+  /**
+   * Move the campus clock. time: a Date, ms or ISO string to jump to (the clock runs on from there at `speed`), or
+   * null for the real time; speed: how fast it runs (0 stops it; omitted: as it is). setClock(null): back to the real
+   * clock at 1×. Emits "clock" { time (ms, the new now), speed, simulated, fixed, jump (ms the clock moved by) }.
+   */
+  function setClock(o) {
+    const before = nowMs(), real = Date.now();
+    if (o == null) { clk.t0 = real; clk.r0 = real; clk.speed = 1; clk.fixed = false; clk.simulated = false; }
+    else {
+      let t = before;
+      if (o.time === null) { t = real; clk.fixed = false; }
+      else if (o.time !== undefined) {
+        const v = o.time instanceof Date ? o.time.getTime() : typeof o.time === "string" ? new Date(o.time).getTime() : +o.time;
+        if (Number.isFinite(v)) { t = v; clk.fixed = true; }
+      }
+      if (o.speed !== undefined && Number.isFinite(+o.speed)) clk.speed = Math.max(0, +o.speed);
+      clk.t0 = t; clk.r0 = real;
+      clk.simulated = clk.fixed || clk.speed !== 1;
+    }
+    clk.ver++;
+    const t = nowMs();
+    emit("clock", { time: t, speed: clk.speed, simulated: clk.simulated, fixed: clk.fixed, jump: t - before });
+  }
+  const clock = {
+    get speed() { return clk.speed; }, get simulated() { return clk.simulated; }, get fixed() { return clk.fixed; },
+    get ver() { return clk.ver; },
+  };
 
   // ---------------------------------------------------------------- frame scheduling state (the loop itself is at the end)
   // The map draws on demand: see ARCHITECTURE.md "Frame scheduling". kick() asks for a frame at the next vsync.
@@ -94,7 +128,7 @@ export async function createApp({ canvas, dataUrl = "data/campus.json" }) {
 
   const app = {
     data, geo, scene, renderer, view, tiles, canvas, ctx, params, mobile,
-    now, on, off, emit, addLayer, setLayerEnabled, layerEnabled, layers,
+    now, clock, setClock, on, off, emit, addLayer, setLayerEnabled, layerEnabled, layers,
     PAL, shade,
     get tileStyle() { return tiles.style; },
     setTileStyle(patch) { if (tiles.setStyle(patch)) { emit("style", tiles.style); kick(false, "style"); } },
@@ -188,7 +222,11 @@ export async function createApp({ canvas, dataUrl = "data/campus.json" }) {
   view.on("click", ({ px, py, e }) => {
     const h = hitTest(px, py);
     const ground = view.screenToGround(px, py);
-    if (h && h.layer.onClick) { h.layer.onClick(h.target, { px, py, e, ground }); emit("click", { px, py, ground, layer: h.layer.id, target: h.target }); return; }
+    // while a place is being picked (app.ui.pick: walking directions' other end) a layer takes the click only if it has
+    // onPick (a bus stop: it is the place); a squirrel or a route line lets it through to the building or ground below
+    if (app.ui && app.ui.picking && h) {
+      if (h.layer.onPick) { h.layer.onPick(h.target, { px, py, e, ground }); emit("click", { px, py, ground, layer: h.layer.id, target: h.target }); return; }
+    } else if (h && h.layer.onClick) { h.layer.onClick(h.target, { px, py, e, ground }); emit("click", { px, py, ground, layer: h.layer.id, target: h.target }); return; }
     const bi = app.pickBuilding(px, py);
     if (bi >= 0) { emit("pick-building", { index: bi, building: data.buildings[bi], px, py }); emit("click", { px, py, ground, building: bi }); return; }
     emit("click", { px, py, ground });
@@ -252,7 +290,7 @@ export async function createApp({ canvas, dataUrl = "data/campus.json" }) {
   const bgCol = PAL.bg;
   // one frame object, updated in place (no garbage per frame), f.now too: read them during the frame, copy what you keep
   const f = { t: 0, dt: 0, now: new Date(), view, frame: 0, s: 1, dpr: 1, w: 1, h: 1, moving: false };
-  const clockAt = (d) => d.setTime((Number.isFinite(tOverride) ? tOverride : realT0) + (Date.now() - realT0) * speed);
+  const clockAt = (d) => d.setTime(nowMs());
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (rafId) cancelAnimationFrame(rafId);

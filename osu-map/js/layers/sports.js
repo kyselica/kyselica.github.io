@@ -26,7 +26,7 @@
 // outline out of the drawing, as life.js does for walkers; from afar a player behind a building is simply not drawn.
 import { obbOf } from "../core/render.js";
 import { pointIn } from "../core/scene.js";
-import { SKIN, HAIR, localTime, curve, makeRecorder } from "./life.js";
+import { SKIN, HAIR, localTime, curve, makeRecorder, addFinder } from "./life.js";
 
 // ------------------------------------------------------------------------------------------------ tables
 const SIM_S = 1.6;      // games are simulated from this scale (CSS px per metre) up…
@@ -1640,8 +1640,48 @@ export function init(app) {
   // the players are people: they come and go with the walkers' switch
   app.on("layers", (p) => { if (p && p.id === "people") { if (!p.on) dropAll(); tickAt = -1e9; app.requestRender("sports"); } });
   app.on("rotate", () => { for (const V of venues) { V.occR = -1; V.occ = null; V.hidR = -1; } });
+  app.on("clock", () => { condAt = -1e9; tickAt = -1e9; });   // a jump of the clock: the new hour's games
 
   app.addLayer({ id: "courts", z: 34, fps: () => want, draw: (ctx) => draw(ctx) });
+
+  // ---------------------------------------------------------------- finding them (ui/seek.js: "A pickup game")
+  // The games on now, anywhere: the same schedules (wanted) and the same draw of the sport (newGame's first roll) as the
+  // simulation. Courts and fields are known from the start; the lawns round the middle of the view and round the Oval
+  // are searched for room here if they haven't been yet (a few tens of ms in all, once).
+  const PLAYED = { volley: "playing volleyball", tennis: "playing tennis", pickle: "playing pickleball", hoops: "shooting hoops", football: "throwing a football",
+    frisbee: "throwing a frisbee", spike: "playing spikeball", ultimate: "playing ultimate", touch: "playing touch football" };
+  // typed words that find one sport's games (seek.js matches an item's own words as well as the finder's)
+  const SPORT_WORDS = { volley: ["volleyball"], tennis: ["tennis"], pickle: ["pickleball"], hoops: ["basketball", "hoops", "shootaround", "shooting hoops"],
+    football: ["football", "throwing a football", "playing catch"], frisbee: ["frisbee"], spike: ["spikeball", "roundnet"],
+    ultimate: ["ultimate", "ultimate frisbee", "frisbee"], touch: ["touch football", "football"] };
+  function findGames(near) {
+    if (failed || !app.layerEnabled("people")) return [];
+    readConditions(); condAt = performance.now();
+    const t0 = performance.now();
+    for (const L of lawns) {
+      if (L.done || performance.now() - t0 > 60) continue;
+      if (Math.hypot(L.cx - near.x, L.cy - near.y) < 700 + L.rad || Math.hypot(L.cx - ovalX, L.cy - ovalY) < 700 + L.rad) searchLawn(L);
+    }
+    const tMin = app.now().getTime() / 60000, out = [];
+    for (const V of venues) V.p = shareOf(V);
+    for (const V of venues) {
+      if (!wanted(V, tMin)) continue;
+      // the game as the simulation will start it (or already has)
+      const sport = V.game ? V.game.sport : pickSport(V, rng(hashInt(V.seed, slotOf(V, tMin))));
+      const a = data.areas[V.area], place = a && a.n ? (/^the /i.test(a.n) ? a.n.replace(/^The /, "the ") : a.n) : "";
+      out.push({
+        x: V.cx, y: V.cy, z: 0, key: `game${V.area}:${V.kind}:${V.seed}`, title: "A pickup game", label: NAMES[sport],
+        what: PLAYED[sport] || String(NAMES[sport]).toLowerCase(), words: SPORT_WORDS[sport], where: place ? (V.kind === "lawn" || V.kind === "field" ? "on " : "at ") + place : undefined,
+        scale: 9, weight: V.kind === "field" ? 2 : 1,
+      });
+    }
+    return out;
+  }
+  addFinder(app, {
+    id: "games", label: "A pickup game", layers: ["people"], rarity: 0.35,
+    words: ["pickup", "pickup game", "pickup games", "pick up game", "pickup sports"], itemWords: true,
+    find: findGames,
+  });
 
   app.sports = {
     get games() { let n = 0; for (const V of near) if (V.game) n++; return n; },

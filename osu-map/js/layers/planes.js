@@ -982,6 +982,7 @@ export function init(app) {
     if (MOCK) { mockReport(); schedule(MOCK_EVERY * 1000); return; }
     busy = true;
     try {
+      if (app.feeds && (await app.feeds).planes === false) return setUnavailable();   // a static host: nothing to ask
       const opt = { cache: "no-store", headers: { accept: "application/json" } };
       if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) opt.signal = AbortSignal.timeout(12000);
       const r = await fetch(API, opt);

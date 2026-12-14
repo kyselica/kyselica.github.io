@@ -23,6 +23,7 @@
 // Draws only while the "sky" switch ("Real sky & weather") is on. Publishes app.whimsy.steam (0..1, how much plume shows
 // on screen). Clicking a plume opens a card about the plant with today's plume forecast; sound cue "hiss" on clicks and
 // on the plant's occasional bigger sigh.
+import { addFinder } from "./life.js";
 
 const TAU = Math.PI * 2, RAD = Math.PI / 180;
 const EPOCH = Date.UTC(2026, 0, 1);   // puff numbers count from here (keeps them small)
@@ -597,6 +598,20 @@ export function init(app) {
     `;
     document.head.append(st);
   }
+
+  // ---------------------------------------------------------------- finding it (ui/seek.js: "Steam")
+  // Offered while the plume is worth the trip (the same density the drawing uses: a cold or damp day), at the stack.
+  addFinder(app, {
+    id: "steam", label: "Steam", layers: ["sky"], rarity: 0.4,
+    words: ["steam", "plume", "smokestack", "smokestacks", "power plant", "stack", "stacks"],
+    find() {
+      weather();
+      if (P.dens < 0.3 && !MAX) return [];
+      const st = stacks[0], fc = forecast();
+      return [{ x: st.x, y: st.y, z: st.z + 12, key: "steam", title: "Steam", what: fc.word.charAt(0).toLowerCase() + fc.word.slice(1), where: `over ${st.name}`,
+        scale: 3.4, weight: P.dens > 0.62 ? 2 : 1, open: () => { openCard(st); return true; } }];
+    },
+  });
 
   // first numbers for whoever reads them before a frame
   weather();

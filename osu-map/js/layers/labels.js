@@ -832,6 +832,7 @@ export function init(app) {
       if (c === selCand) lift += 13;       // clear of the card's marker on the roof
       c.bx0 = -c.w / 2; c.bx1 = c.w / 2; c.by1 = -lift; c.by0 = -lift - c.h;
       c.ox = c.bx0 - pad; c.oy = c.by0 - pad;
+      abovePin(c, px + c.bx0 - 3, py + c.by0 - 1, px + c.bx1 + 3, py + c.by1 + 1);
       tbPush(px + c.bx0 - 3, py + c.by0 - 1, px + c.bx1 + 3, py + c.by1 + 1);
     } else if (c.kind === K_POI) {
       const dot = c.st.dot;
@@ -841,9 +842,29 @@ export function init(app) {
     } else {
       c.bx0 = -c.w / 2; c.bx1 = c.w / 2; c.by0 = -c.h / 2; c.by1 = c.h / 2;
       c.ox = c.bx0 - pad; c.oy = c.by0 - pad;
+      abovePin(c, px + c.bx0 - 5, py + c.by0 - 2, px + c.bx1 + 5, py + c.by1 + 2);
       tbPush(px + c.bx0 - 5, py + c.by0 - 2, px + c.bx1 + 5, py + c.by1 + 2);
     }
     return true;
+  }
+
+  // The UI's pin (a place found by search, a spot of open ground: app.ui.pinned) stands over the labels, so its head and
+  // stem are one more box to keep clear of. A building's or an area's name it would cover moves up just above it (the
+  // selected building's own name sits over its pin, not under it: "Ohio Stadium", not "Ohio S▼dium"); a street's or a
+  // point's gives way, as for any other box.
+  let pinQ = null;
+  function pinBox() {
+    const p = app.ui && app.ui.pinned;
+    if (!p) return null;
+    const [x, y] = view.groundToScreen(p.x, p.y, p.z || 0);
+    return [x - 10, y - 27, x + 10, y + 2];
+  }
+  /** move label c (its box x0…y1 on screen) up above the pin when it would overlap it */
+  function abovePin(c, x0, y0, x1, y1) {
+    const q = pinQ;
+    if (!q || x1 <= q[0] || x0 >= q[2] || y1 <= q[1] || y0 >= q[3]) return;
+    const d = y1 - q[1] + 1;
+    c.by0 -= d; c.by1 -= d; c.oy -= d;
   }
 
   // A street name runs straight along the street, centred on it: it needs a straight enough stretch as long as itself.
@@ -955,20 +976,10 @@ export function init(app) {
   let trace = null, prof = null;
   const stats = { placeMs: 0, drawMs: 0, hlMs: 0, shown: 0, considered: 0, sprites: 0, frames: 0 };
 
-  const chrome = [];
-  let chromeT = -1e9;
-  function readChrome(t) {
-    chromeT = t;
-    chrome.length = 0;
-    const rc = canvas.getBoundingClientRect();
-    for (const el of document.querySelectorAll("#bar, #map-btns, #status, #credits, #cards > .card")) {
-      const q = el.getBoundingClientRect();
-      if (q.width < 1 || q.height < 1) continue;
-      chrome.push([q.left - rc.left - 4, q.top - rc.top - 4, q.right - rc.left + 4, q.bottom - rc.top + 4]);
-    }
-  }
-  const chromeSoon = () => { chromeT = -1e9; setTimeout(() => { chromeT = -1e9; markDirty("labels-chrome"); }, 320); };
-  window.addEventListener("resize", chromeSoon);
+  // the page's boxes over the map are the UI's (app.ui.chrome(), read at most once a second); placed again once they
+  // have changed and settled (a card or panel opened or closed, a resize: its "chrome" event)
+  const NO_CHROME = [];
+  app.on("chrome", () => markDirty("labels-chrome"));
 
   function gather(list, s, r, X0, Y0, X1, Y1, stepFor) {
     const PX = projX[r], PY = projY[r];
@@ -1021,9 +1032,10 @@ export function init(app) {
     vis.sort(byK);
     if (prof) { prof[0] = tg - t0; prof[1] = performance.now() - tg; }
     gridReset(W, H);
-    // the bar, the map buttons, the status line and open cards sit over the map: no labels under them
-    if (t - chromeT > 1000) readChrome(t);
-    for (const q of chrome) gridAdd(q[0], q[1], q[2], q[3]);
+    // the bar and an open panel, the map buttons, the status line and open cards sit over the map: no labels under them
+    for (const q of app.ui && app.ui.chrome ? app.ui.chrome() : NO_CHROME) gridAdd(q[0], q[1], q[2], q[3]);
+    pinQ = pinBox();
+    if (pinQ) gridAdd(pinQ[0], pinQ[1], pinQ[2], pinQ[3]);
     placedN = 0;
     visBudget = 48; visDeferred = false;
     let shown = 0;
@@ -1469,8 +1481,7 @@ export function init(app) {
 
   app.on("pick-building", (p) => { if (p && p.index >= 0) select(p.index); });
   app.on("select-building", (p) => { if (p) select(p.index == null ? -1 : p.index); });
-  app.on("card-close", (id) => { if (id === "building") select(-1); chromeSoon(); });
-  app.on("card-open", chromeSoon);
+  app.on("card-close", (id) => { if (id === "building") select(-1); });
   app.on("rotate", () => {
     // everything moves: start the labels afresh (the old picture fades over them meanwhile)
     for (const c of vis) { c.a = 0; c.on = false; }
@@ -1503,7 +1514,7 @@ export function init(app) {
       const land = Math.min(1, (e.boost - 1) / 8), size = Math.min(1, Math.log10(1 + e.A) / 4.5);
       const score = 0.46 * m + 0.26 * land + 0.1 * size + (e.campusy ? 0.06 : 0);
       out.push({
-        label: e.name, sub: e.sub, kind: "building", score,
+        label: e.name, sub: e.sub, kind: "building", score, x: e.x, y: e.y, bi: e.bi,
         go: () => {
           const phone = view.w < 640;
           view.flyTo({ x: e.x, y: e.y, z: e.h * 0.5 }, { m: clamp(Math.sqrt(e.A) * 6, 240, 900), offsetY: phone ? -view.h * 0.2 : 0 });

@@ -176,8 +176,12 @@ export function init(app) {
   const reduceMQ = matchMedia("(prefers-reduced-motion: reduce)");
   let calm = reduceMQ.matches;
   if (reduceMQ.addEventListener) reduceMQ.addEventListener("change", (e) => { calm = e.matches; });
-  const tileSnowFixed = app.params.has("snow");           // ?snow= wins over the weather
-  const preset = PRESETS[(app.params.get("weather") || "").trim().toLowerCase()] || null;
+  // ?snow= wins over the weather (snowFixed: the cover asked for, or null to follow the weather); ?weather= puts a
+  // preset in the place of the live reading. Both can change at runtime: app.setWeather({ preset, snow }).
+  let snowFixed = app.params.has("snow") ? num(app.params.get("snow"), 0) : null;
+  let presetName = (app.params.get("weather") || "").trim().toLowerCase();
+  if (!PRESETS[presetName]) presetName = null;
+  let lastLive = null;   // the last live reading, kept while a preset stands in for it
   const clock = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
   const fmtTime = (ms) => clock.format(ms).replace(/\s?([AP])M$/, (m, a) => (a === "A" ? " am" : " pm"));
 
@@ -249,7 +253,8 @@ export function init(app) {
       // an answer without a usable weather code is a failed reading, not a clear sky: keep what we had and retry
       if (!cur || typeof cur !== "object" || Array.isArray(cur)) throw new Error("no current conditions");
       if (!Number.isFinite(num(cur.weather_code, NaN))) throw new Error("no weather code");
-      applyWeather(cur, "live");
+      lastLive = cur;
+      if (!presetName) applyWeather(cur, "live");
       lastOk = Date.now(); failures = 0;
       schedule(WX_EVERY);
     } catch (e) {
@@ -270,7 +275,7 @@ export function init(app) {
   let tileSnow = num(app.tileStyle && app.tileStyle.snow, 0);
   let snowRun = 0, fallenCm = 0, lowerRun = 0, lowerTo = 0;
   function updateTileSnow() {
-    if (tileSnowFixed) return;
+    if (snowFixed != null) return;
     const depth = W.snowDepthM, warm = W.tempF != null && W.tempF > 33;
     const snowing = W.snow > 0 && (W.tempF == null || W.tempF < 36);
     snowRun = snowing ? snowRun + 1 : 0;
@@ -284,6 +289,12 @@ export function init(app) {
     if (++lowerRun >= LOWER_AFTER) { lowerRun = 0; setTileSnow(lowerTo); }
   }
   function setTileSnow(lvl) { tileSnow = lvl; app.setTileStyle({ snow: lvl }); }
+  // straight to the level the weather calls for, without the hysteresis (the sky was switched, not read again)
+  function settleTileSnow() {
+    snowRun = 0; fallenCm = 0; lowerRun = 0;
+    const depth = W.snowDepthM, snowing = W.snow > 0 && (W.tempF == null || W.tempF < 36);
+    setTileSnow(depth >= 0.025 ? 0.8 : depth >= 0.005 || snowing ? 0.4 : 0);
+  }
 
   function updateText() {
     const t = WMO[W.code];
@@ -305,7 +316,9 @@ export function init(app) {
     if (!app.ui || !app.ui.status) return;
     const label = wxLabel();
     if (!label) { if (statusHtml) app.ui.status("weather", ""); statusHtml = ""; return; }
-    const html = `<span class="wx-st" role="button" tabindex="0" title="${esc(statusTitle())}">${esc(label)}</span>`;
+    // (the sky's words go first when the status line is short of room, the temperature stays)
+    const words = W.tempF != null && W.text ? `${Math.round(W.tempF)}°F<span class="more"> · ${esc(W.text)}</span>` : esc(label);
+    const html = `<span class="wx-st" role="button" tabindex="0" title="${esc(statusTitle())}">${words}</span>`;
     if (html !== statusHtml) { statusHtml = html; app.ui.status("weather", html); }
     updateCount();
   }
@@ -329,12 +342,16 @@ export function init(app) {
       .wx-grid dt { opacity: .6; }
       .wx-grid dd { margin: 0; }
       .wx-src { margin-top: 8px; font-size: 11px; opacity: .55; }
+      .wx-clk { display: block; margin-top: 10px; padding: 0; border: 0; background: none; color: var(--scarlet, #b3202a); font: 600 13px/1.3 "Inter", system-ui, sans-serif; cursor: pointer; text-align: left; }
+      .wx-clk:hover { text-decoration: underline; }
     `;
     document.head.appendChild(st);
   }
   function cardBody() {
     const el = document.createElement("div");
     el.className = "wx-card";
+    // the second way into the campus clock (ui/clock.js): the sky's own card
+    el.addEventListener("click", (e) => { if (e.target.closest(".wx-clk") && app.clockPanel) { app.ui.closeCard("weather"); app.clockPanel.open(); } });
     const ev = nextSunEvent(app.now().getTime());
     const rows = [], have = W.source !== "none";
     if (have) rows.push(["Wind", W.windMph >= 1 ? `${Math.round(W.windMph)} mph from the ${COMPASS[Math.round(W.windDir / 22.5) % 16]}` : "Calm"]);
@@ -346,7 +363,8 @@ export function init(app) {
     rows.push(["Moon", `${W.moon.name}, ${Math.round(W.moon.fraction * 100)} % lit${W.moon.alt > 0 ? "" : " (down)"}`]);
     const now = W.tempF == null && !W.text ? "" : `<div class="wx-now"><span class="wx-temp">${W.tempF != null ? esc(Math.round(W.tempF)) + "°" : ""}</span><span class="wx-cond">${esc(W.text)}</span></div>`;
     el.innerHTML = now + `<dl class="wx-grid">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
-      `<div class="wx-src">${W.source === "live" ? `Weather: Open-Meteo, ${esc(fmtTime(W.updated.getTime()))}` : W.source === "test" ? "Test weather (?weather=)" : "Live weather unavailable"}</div>`;
+      (app.clockPanel ? `<button type="button" class="wx-clk">Preview another time or sky…</button>` : "") +
+      `<div class="wx-src">${W.source === "live" ? `Weather: Open-Meteo, ${esc(fmtTime(W.updated.getTime()))}` : W.source === "test" ? "A preview sky, not the live weather" : "Live weather unavailable"}</div>`;
     return el;
   }
   function openCard() {
@@ -362,7 +380,7 @@ export function init(app) {
     });
   }
   if (app.ui && app.ui.registerToggle) app.ui.registerToggle({ id: "sky", label: "Real sky & weather" });
-  function updateCount() { if (app.ui && app.ui.setCount) app.ui.setCount("sky", W.source === "test" ? "test" : W.tempF != null ? `${Math.round(W.tempF)}°F` : ""); }
+  function updateCount() { if (app.ui && app.ui.setCount) app.ui.setCount("sky", W.source === "test" ? "preview" : W.tempF != null ? `${Math.round(W.tempF)}°F` : ""); }
 
   // ---------------------------------------------------------------- the sky over time
   const L = {
@@ -501,15 +519,30 @@ export function init(app) {
   // The light follows the clock even on a map nobody touches, without a standing frame rate: every few seconds of
   // clock time, see whether the sky has visibly moved on and draw one frame if it has (updateSky's own "weather"
   // emit draws one too). The sun crawls 0.04 degrees in about ten seconds at dusk; ?speed=N runs the check N times faster.
-  const SPEED = (() => { const v = app.params.get("speed"); const n = v == null || v === "" ? NaN : +v; return Number.isFinite(n) ? Math.max(0, n) : 1; })();
-  if (SPEED > 0) {
-    setInterval(() => {
-      if (document.hidden || !app.layerEnabled("sky")) return;
-      const ms = app.now().getTime();
-      if (!(Math.abs(ms - lastSkyMs) < 1000)) updateSky(ms);
-      if (computeLight()) app.requestRender("sky");
-    }, Math.max(250, Math.min(15000, 12000 / SPEED)));
+  // (re-armed whenever the clock's speed changes: app.setClock, "clock")
+  let skyTimer = 0, skyTimerSpeed = NaN;
+  function armSkyTimer() {
+    const SPEED = app.clock ? app.clock.speed : 1;
+    if (SPEED === skyTimerSpeed) return;
+    skyTimerSpeed = SPEED;
+    clearInterval(skyTimer); skyTimer = 0;
+    if (SPEED > 0) {
+      skyTimer = setInterval(() => {
+        if (document.hidden || !app.layerEnabled("sky")) return;
+        const ms = app.now().getTime();
+        if (!(Math.abs(ms - lastSkyMs) < 1000)) updateSky(ms);
+        if (computeLight()) app.requestRender("sky");
+      }, Math.max(250, Math.min(15000, 12000 / SPEED)));
+    }
   }
+  armSkyTimer();
+  // a jump of the clock: the sun, the moon and the light at once (the frame the event draws then shows them)
+  app.on("clock", () => {
+    armSkyTimer();
+    updateSky(app.now().getTime());
+    computeLight();
+    updateStatus();   // the next sunrise or sunset in the tooltip
+  });
 
   // ---------------------------------------------------------------- drawing helpers
   // Fill the ground the screen shows (clipped to the world) with a repeating pattern laid in ground metres, K metres per
@@ -1690,9 +1723,52 @@ export function init(app) {
   // first sky right away, so modules that start after this one can read app.weather.night; then the weather
   updateSky(app.now().getTime());
   computeLight();
-  if (preset) applyWeather(preset, "test");
-  else {
+  let fetching = false;
+  function startFetching() {
+    if (fetching) return;
+    fetching = true;
     fetchWeather();   // not awaited: the modules after this one shouldn't wait on the network
     document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastOk > WX_EVERY) fetchWeather(); });
   }
+  if (presetName) applyWeather(PRESETS[presetName], "test");
+  else startFetching();
+
+  // ---------------------------------------------------------------- runtime overrides (the campus clock panel, ui/clock.js)
+  /**
+   * app.setWeather({ preset, snow }): preset is one of app.weatherPresets, or null for the live weather; snow is the
+   * snow cover on the tiles (0..1), or null to let the weather decide. Either may be left out (unchanged).
+   */
+  app.weatherPresets = Object.keys(PRESETS);
+  Object.defineProperty(app, "weatherOverride", { configurable: true, get: () => ({ preset: presetName, snow: snowFixed }) });
+  app.setWeather = (o = {}) => {
+    let sky = false;
+    if (o.preset !== undefined) {
+      const name = o.preset && PRESETS[String(o.preset).toLowerCase()] ? String(o.preset).toLowerCase() : null;
+      if (name !== presetName) {
+        presetName = name;
+        sky = true;
+        if (name) applyWeather(PRESETS[name], "test");
+        else if (lastLive) applyWeather(lastLive, "live");
+        else {
+          // nothing live yet: no weather at all until the reading comes (not the preset's, passed off as live)
+          applyWeather({}, "none");
+          startFetching();
+          if (fetching && !inflight) fetchWeather();
+        }
+      }
+    }
+    if (o.snow !== undefined) {
+      const v = o.snow == null || !Number.isFinite(+o.snow) ? null : Math.max(0, Math.min(1, +o.snow));
+      if (v !== snowFixed) { snowFixed = v; if (v != null) setTileSnow(v); else sky = true; }
+    }
+    // the sky changed (or the snow went back to it): the ground follows the new sky at once
+    if (sky && snowFixed == null) settleTileSnow();
+    updateCount();
+    app.requestRender("sky");
+  };
+  /** the sun over campus at a moment: { alt, az } in degrees; and the next sunrise or sunset after it */
+  app.sun = {
+    at: (ms) => { const o = { alt: 0, az: 0 }; return sunAt(+ms, o); },
+    next: (ms) => nextSunEvent(+ms),
+  };
 }

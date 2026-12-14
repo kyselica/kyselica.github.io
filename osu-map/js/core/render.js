@@ -2310,6 +2310,7 @@ export function makeRenderer(scene) {
     const ccy = -Math.max(1 - a * C, 0.55), rx = a * 0.96, ry = a * 0.98;
     const inCrown = (x, y) => (x / rx) ** 2 + ((y - ccy) / ry) ** 2 <= 1;
     const l1 = new Path2D(), l2 = new Path2D(), l3 = new Path2D(), tips = new Path2D(), tipsMany = new Path2D();
+    const segs = [];   // the limbs as numbers, for treeForm: [x0, y0, cx, cy, x1, y1, level]*
     const fork = Math.min(-0.24, ccy + ry * 0.62);
     const lean = (rnd() - 0.5) * 0.04;
     // the trunk, tapering
@@ -2325,6 +2326,7 @@ export function makeRenderer(scene) {
       const mx2 = (x + ex) / 2 + Math.cos(ang + Math.PI / 2) * len * (rnd() - 0.5) * 0.18, my2 = (y + ey) / 2 + Math.sin(ang + Math.PI / 2) * len * (rnd() - 0.5) * 0.18;
       const p = level === 1 ? l1 : level === 2 ? l2 : l3;
       p.moveTo(x, y); p.quadraticCurveTo(mx2, my2, ex, ey);
+      segs.push(x, y, mx2, my2, ex, ey, level);
       if (level >= 3) {
         const tr2 = 0.012 + rnd() * 0.01;
         if (rnd() < 0.5) { tips.moveTo(ex + tr2, ey); tips.arc(ex, ey, tr2, 0, TAU); }
@@ -2353,8 +2355,34 @@ export function makeRenderer(scene) {
     }
     // a leader up the middle
     branch(lean, fork, -Math.PI / 2 + (rnd() - 0.5) * 0.2, (fork - (ccy - ry)) * 0.55, 1);
-    return (bareTpls[key] = { trunk, l1, l2, l3, tips, tipsMany, ccy, rx, ry, a, tw: [tw0, tw1], lean, fork });
+    return (bareTpls[key] = { trunk, l1, l2, l3, tips, tipsMany, ccy, rx, ry, a, tw: [tw0, tw1], lean, fork, segs: Float32Array.from(segs) });
   }
+  // A tree's shape as drawTree draws it, for things hung on it (calendar.js strings lights along its limbs), in screen
+  // metres for rotation r: the foot (X, Yg) and, by kind,
+  //   0 bare    — template units → screen m: x·ax + X, y·ay + Yg; the trunk from (0, 0) to (lean, fork), tw its half
+  //               widths at foot and fork; segs [x0, y0, cx, cy, x1, y1, level]* its limbs (quadratic curves; level 1
+  //               drawn from 0.6 px/m, 2 from 1.2, 3 from 2.5); the crown's ellipse (0, ccy, rx, ry)
+  //   1 leafy   — a crown of radius rad round (X, cy); the trunk up to cy
+  //   2 conifer — template units → screen m: x·ax + X, y·ay + Yg (x: ±1 crown radius, y: −1 the top … yb the lowest tier)
+  // out is filled in and returned (reused: copy what you keep).
+  function treeForm(t, r, style, out = {}) {
+    const tr = data.trees, x = tr[5 * t], y = tr[5 * t + 1], rad = tr[5 * t + 2], h = tr[5 * t + 3], fl = tr[5 * t + 4];
+    const o = geo.ROTS[r];
+    out.X = x * o.R[0] + y * o.R[1]; out.Yg = -(x * o.D[0] + y * o.D[1]) * S; out.rad = rad; out.h = h;
+    const hh = nHash(t * 2654435761 + 7), hh2 = nHash(t * 40503 + 11);
+    out.segs = null; out.ax = out.ay = 1; out.cy = out.Yg;
+    if (fl & 1) { out.kind = 2; out.ax = rad; out.ay = h * C; out.yb = -0.17; return out; }
+    if (!treeBare(t, style || currentStyle)) { out.kind = 1; out.cy = out.Yg - Math.max(h - rad, h * 0.55) * C; return out; }
+    const unit = h * C, a = rad / unit;
+    let bucket = 0;
+    for (let q = 1; q < BARE_A.length; q++) if (Math.abs(BARE_A[q] - a) < Math.abs(BARE_A[bucket] - a)) bucket = q;
+    const tpl = bareTemplate(bucket, Math.floor(hh2 * 4));
+    out.kind = 0; out.ax = unit * clamp(a / tpl.a, 0.8, 1.25) * (hh < 0.5 ? -1 : 1); out.ay = unit;
+    out.segs = tpl.segs; out.lean = tpl.lean; out.fork = tpl.fork; out.tw0 = tpl.tw[0]; out.tw1 = tpl.tw[1];
+    out.ccy = tpl.ccy; out.rx = tpl.rx; out.ry = tpl.ry;
+    return out;
+  }
+
   // Leafy crowns: unit = crown radius, origin at the crown's middle. A dark mass, the lit middle tone, highlights up
   // and to the left (where the light comes from), and a sprinkle of leaf flecks for close up.
   const leafTpls = [];
@@ -2761,7 +2789,7 @@ export function makeRenderer(scene) {
       const bay = 1.6, nb = Math.max(1, Math.round(L / bay)), pad = f === "ribbon" ? Math.min(0.08, 0.5 / L) : 0;
       const z0f = f === "curtain" ? 0.08 : st.z0f, z1f = f === "curtain" ? 0.94 : st.z1f;
       if (mode === 2) {
-        const on = 0.34;
+        const on = litShare(b, st, 0.34);
         for (let pass = 0; pass < 3; pass++) {
           const g = litBatch ? litBatch[pass] : ctx;
           if (g === ctx) ctx.beginPath();
@@ -2817,7 +2845,7 @@ export function makeRenderer(scene) {
     const store = f === "comm" && fhh >= 3.4;
     const z0f = st.z0f, z1f = st.z1f;
     if (mode === 2) {
-      const on = st.kind === "hospital" ? 0.72 : f === "house" || f === "apt" ? 0.5 : st.kind === "campus" ? 0.36 : 0.3;
+      const on = litShare(b, st, st.kind === "hospital" ? 0.72 : f === "house" || f === "apt" ? 0.5 : st.kind === "campus" ? 0.36 : 0.3);
       for (let pass = 0; pass < 3; pass++) {
         const g = litBatch ? litBatch[pass] : ctx;
         if (g === ctx) ctx.beginPath();
@@ -3973,8 +4001,14 @@ export function makeRenderer(scene) {
   let litBatch = null;
   const litUsed = [false, false, false, false, false, false, false];
   const LIT_FILL = [...LIT, LIT_PARK, ...SPECK];
+  // The campus calendar's say (style.finals, set by calendar.js in finals week; it redraws the lights tiles only): the
+  // libraries keep every window lit through the night while the classroom buildings round them go mostly dark.
+  const FINALS_LIBS = new Set(["thompson", "lib18"]), CLASSROOMS = new Set(["university", "college", "school"]);
+  let finalsLit = false;
+  const litShare = (b, st, on) => (!finalsLit ? on : FINALS_LIBS.has(b.lm) ? 1.01 : st.kind === "campus" && CLASSROOMS.has(b.k) ? on * 0.3 : on);
   function drawLights(ctx, r, cam, X0, Y0, X1, Y1, style) {
     const k = cam.k;
+    finalsLit = !!(style && style.finals);
     const ids = scene.query(r, "objects", X0 - 12, Y0 - 12, X1 + 12, Y1 + 12);
     const Sr = scene.forRot(r);
     setScreen(ctx, cam);
@@ -4158,7 +4192,7 @@ export function makeRenderer(scene) {
   function speckle(ctx, b, st, wv, x1, y1, x2, y2, k) {
     const base = b.mh || 0, he = wallTop(b), hgt = he - base;
     if (hgt < 2.5 || wv.L < 3 || st.facade === "small" || st.facade === "blank") return;
-    const on = st.kind === "hospital" ? 0.62 : st.kind === "ind" ? 0.22 : st.facade === "parking" ? 0.6 : 0.45;
+    const on = litShare(b, st, st.kind === "hospital" ? 0.62 : st.kind === "ind" ? 0.22 : st.facade === "parking" ? 0.6 : 0.45);
     const n = Math.max(1, Math.round((wv.L / (st.kind === "hospital" ? 7 : 9)) * clamp(hgt / 10, 1, 4)));
     const idBase = strHashInt(b.id) + wv.c * 131 + wv.ri * 7919;
     // about a device pixel and a half across and a little less tall, on a floor's row of windows; laid in the wall's
@@ -4254,5 +4288,5 @@ export function makeRenderer(scene) {
   const uplitIds = () => LM.uplitIds(api);
   const uplights = (ctx, r, cam, i) => LM.uplights(api, ctx, r, cam, i);
   const uplightBeams = (ctx, r, cam, i, alpha) => LM.uplightBeams(api, ctx, r, cam, i, alpha);
-  return { renderTile, drawObjects, drawObject, styleOf, setWorld, setScreen, treeBare, silhouette, uplitIds, uplights, uplightBeams };
+  return { renderTile, drawObjects, drawObject, styleOf, setWorld, setScreen, treeBare, treeForm, silhouette, uplitIds, uplights, uplightBeams };
 }

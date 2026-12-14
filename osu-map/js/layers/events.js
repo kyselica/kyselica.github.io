@@ -131,6 +131,7 @@ function hull(p) {
 const dayFmt = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
 const timeFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
 const wdFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short" });
+const shortFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, month: "short", day: "numeric" });
 const dateFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric" });
 const hourFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hourCycle: "h23" });
 const dayKey = (d) => dayFmt.format(d);
@@ -192,8 +193,9 @@ export async function init(app) {
   const B = data.buildings || [];
   const reduceMQ = matchMedia("(prefers-reduced-motion: reduce)");
   const reduced = () => reduceMQ.matches;
-  const simulated = params.has("time") || params.has("speed");
-  const speed = +params.get("speed") || 1;
+  // the clock as it is now (app.setClock changes it at runtime: "clock" below)
+  let simulated = app.clock ? app.clock.simulated : params.has("time") || params.has("speed");
+  let speed = (app.clock ? app.clock.speed : +params.get("speed")) || 1;
   const dark = () => document.body && document.body.dataset.ui === "dark";
 
   injectStyle();
@@ -404,16 +406,39 @@ export async function init(app) {
     let j = null, source = "";
     if (params.get("events") === "mock") { j = mockEvents(); source = "mock"; }
     else {
-      try { j = await getJSON("api/events"); source = "live"; if (!j || !Array.isArray(j.events)) throw new Error("no events"); }
-      catch {
+      try {
+        if (app.feeds && (await app.feeds).events === false) throw new Error("no feed here");   // a static host: the snapshot
+        j = await getJSON("api/events"); source = "live"; if (!j || !Array.isArray(j.events)) throw new Error("no events");
+      } catch {
         j = await snapshot(); source = "snapshot";
         if (!j || !Array.isArray(j.events)) j = null;
       }
     }
     if (!j) { events.ok = false; refreshEvents(); return; }
     events.list = parseEvents(j);
-    events.ok = true; events.source = source; events.fetched = j.fetched ? new Date(j.fetched) : new Date();
+    events.ok = true; events.source = source; const fd = new Date(j.fetched); events.fetched = j.fetched && Number.isFinite(fd.getTime()) ? fd : new Date();
     refreshEvents(true);
+  }
+  // What the calendar we hold can vouch for today. The feed lists the next ~50 events from the moment it was fetched (about
+  // two weeks), so it knows the day it was fetched and every day before the last one it lists; the last listed day may be
+  // cut short. Any other day (a saved copy that has run out, a clock set before the fetch) is unknown, not empty.
+  // → "yes" | "partly" | "no"
+  function calendarCovers(now) {
+    if (!events.ok) return "no";
+    if (events.source === "mock") return "yes";
+    const today = dayKey(now), from = events.fetched ? dayKey(events.fetched) : today, n = events.list.length;
+    const last = n ? dayKey(events.list[n - 1].start) : "";
+    if (today < from) return "no";
+    if (today === from || today < last) return "yes";
+    return today === last ? "partly" : "no";
+  }
+  const CAL = "https://activities.osu.edu/";
+  const calLink = (text) => `<a href="${CAL}" target="_blank" rel="noopener noreferrer">${esc(text)}<span aria-hidden="true"> ↗</span></a>`;
+  // " (saved copy)", " (saved copy from Dec 12)" when it is older than today
+  function srcNote(now) {
+    if (events.source === "mock") return " (test data)";
+    if (events.source !== "snapshot") return "";
+    return events.fetched && dayKey(events.fetched) !== dayKey(now) ? ` (saved copy from ${shortFmt.format(events.fetched)})` : " (saved copy)";
   }
   // a handful of events round the real clock, for ?events=mock
   function mockEvents() {
@@ -454,13 +479,15 @@ export async function init(app) {
     const ui = UI();
     if (!ui || !ui.status) return;
     if (!app.layerEnabled("events") || !events.ok) { ui.status("events", ""); ui.setCount && ui.setCount("events", ""); return; }
-    const t = app.now().getTime();
+    const now = app.now(), t = now.getTime(), cover = calendarCovers(now);
     const left = todayList.filter((e) => evEnd(e).getTime() > t).length;
     const n = todayList.length;
     ui.setCount && ui.setCount("events", n ? String(n) : "");
-    const label = n ? `${n} event${n === 1 ? "" : "s"} today` : "Campus events";
-    const title = n ? `${left} still to come or on now · click for the list` : "No campus events today · click for what's coming up";
-    ui.status("events", `<button type="button" class="ev-st-btn" data-ev="list" title="${esc(title)}"><span class="ev-st-flag" aria-hidden="true"></span>${esc(label)}</button>`);
+    const label = n ? `${n} event${n === 1 ? "" : "s"}<span class="more"> today</span>` : "Campus events";
+    // (no events in a copy that doesn't reach today says nothing about today: no "none today" then)
+    const title = cover === "no" ? "Today isn't in the saved calendar · click for the live one" :
+      n ? `${left} still to come or on now${cover === "partly" ? " (the saved copy may miss some)" : ""} · click for the list` : "No campus events today · click for what's coming up";
+    ui.status("events", `<button type="button" class="ev-st-btn${cover === "no" ? " ev-st-unknown" : ""}" data-ev="list" title="${esc(title)}"><span class="ev-st-flag" aria-hidden="true"></span><span>${label}</span></button>`);
   }
 
   // ---------------------------------------------------------------- pins
@@ -595,7 +622,7 @@ export async function init(app) {
     const title = one ? list[0].title : place ? place.name : "Campus events";
     const sub = one ? (place ? place.name : "Place not on the map") : `${list.length} events today`;
     const body = `<div class="ev-card">${list.map((e) => eventItemHTML(e, now, !one)).join("")}` +
-      `<p class="ev-src">From the Office of Student Life calendar${events.source === "snapshot" ? " (saved copy)" : events.source === "mock" ? " (test data)" : ""}.</p></div>`;
+      `<p class="ev-src">From the Office of Student Life calendar${srcNote(now)}.</p></div>`;
     if (refresh && eventCardH && eventCardH.open) { eventCardH.update({ title, subtitle: sub, body }); return; }
     openEventCard = { place, ids: list.map((e) => e.id) };
     eventCardH = ui.card({ id: "event", title, subtitle: sub, color: SCARLET, body, anchor: place ? { x: place.x, y: place.y, z: place.z || 0 } : null, onClose: () => { openEventCard = null; eventCardH = null; } });
@@ -616,15 +643,28 @@ export async function init(app) {
       `<span class="ev-row-sub">${esc(sub)}</span></span></button></li>`;
     // home games this week
     const soon = games.filter((g) => g.date.getTime() + (g.sp.dur + 60) * MIN > t && g.date.getTime() - t < 8 * DAY).slice(0, 3);
+    const unsure = gamesState === "loading" ? [] : unsureSports(t);
+    if (soon.length || unsure.length) rows.push(`<h4 class="ev-h">Game days</h4>`);
     if (soon.length) {
-      rows.push(`<h4 class="ev-h">Game days</h4><ul class="ev-list">`);
+      rows.push(`<ul class="ev-list">`);
       for (const g of soon) rows.push(row("game", g.id, `${dayName(g.date, now)}`, gameTitle(g), `${g.sp.label} · ${hm(g.date)} · ${g.venueName}`, stateOf(g, now).state === "in"));
       rows.push(`</ul>`);
     }
-    if (!events.ok) rows.push(`<p class="ev-empty">The campus calendar can't be reached right now.</p>`);
+    if (unsure.length) {
+      const names = [...new Set(unsure.map((k) => SPORTS[k].label.toLowerCase().replace(/^(wo)?men's /, "")))];
+      const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
+      rows.push(`<p class="ev-empty">${soon.length ? "There may be more: the" : "The"} ${esc(list)} schedule${names.length > 1 ? "s" : ""} for this week couldn't be loaded.</p>`);
+    }
+    const cover = calendarCovers(now);
+    if (!events.ok) rows.push(`<p class="ev-empty">The campus calendar can't be reached right now. ${calLink("See it on Student Life")}</p>`);
     else {
       rows.push(`<h4 class="ev-h">Today</h4>`);
-      if (!todayList.length) rows.push(`<p class="ev-empty">Nothing on the calendar for the rest of today.</p>`);
+      // a saved copy that doesn't reach today: say so, and point to the real calendar, rather than "nothing on"
+      if (cover === "no") {
+        const n = events.list.length, from = events.fetched || now, last = n ? events.list[n - 1].start : from;
+        const why = dayKey(now) < dayKey(from) ? `The saved copy of the calendar starts on ${shortFmt.format(from)}` : `The saved copy of the calendar ends on ${shortFmt.format(last > from ? last : from)}`;
+        rows.push(`<p class="ev-empty">${esc(why)}, so it doesn't know what's on today. ${calLink("See today's events on Student Life")}</p>`);
+      } else if (!todayList.length) rows.push(`<p class="ev-empty">Nothing on the calendar for the rest of today.</p>`);
       else {
         rows.push(`<ul class="ev-list">`);
         for (const e of todayList) {
@@ -632,6 +672,7 @@ export async function init(app) {
           rows.push(row("event", e.id, on ? "Now" : over ? "Ended" : hm(e.start), e.title, e.place ? e.place.name : e.location || "Place to be announced", on));
         }
         rows.push(`</ul>`);
+        if (cover === "partly") rows.push(`<p class="ev-empty">Today is the last day in the saved copy, so it may miss some. ${calLink("Student Life calendar")}</p>`);
       }
       const later = events.list.filter((e) => e.start.getTime() > t && dayKey(e.start) !== dayKey(now)).slice(0, 14);
       if (later.length) {
@@ -639,10 +680,10 @@ export async function init(app) {
         for (const e of later) rows.push(row("event", e.id, `${dayName(e.start, now)} ${hm(e.start)}`, e.title, e.place ? e.place.name : e.location || "", false));
         rows.push(`</ul>`);
       }
-      rows.push(`<p class="ev-src">From the <a href="https://activities.osu.edu/Events.aspx" target="_blank" rel="noopener noreferrer">Office of Student Life calendar</a>${events.source === "snapshot" ? " (saved copy)" : ""}. Events whose place isn't on the map are listed without a flag.</p>`);
+      rows.push(`<p class="ev-src">From the <a href="https://activities.osu.edu/Events.aspx" target="_blank" rel="noopener noreferrer">Office of Student Life calendar</a>${srcNote(now)}. Events whose place isn't on the map are listed without a flag.</p>`);
     }
     const n = todayList.length;
-    ui.card({ id: "events-list", title: "Campus events", subtitle: `${dateFmt.format(now)} · ${n ? `${n} today` : "none today"}`, color: SCARLET, body: `<div class="ev-card">${rows.join("")}</div>`, anchor: null });
+    ui.card({ id: "events-list", title: "Campus events", subtitle: `${dateFmt.format(now)} · ${n ? `${n} today` : !events.ok ? "calendar unavailable" : cover === "no" ? "today isn't in the saved copy" : "none today"}`, color: SCARLET, body: `<div class="ev-card">${rows.join("")}</div>`, anchor: null });
   }
   function openEventById(id) {
     const e = events.list.find((x) => x.id === id);
@@ -702,6 +743,16 @@ export async function init(app) {
   }
   const games = [];    // home games on the map, by date
   let gamesState = "loading";
+  // where each sport's schedule came from: { live: true } or the saved copy's { fetched, last } (null: none at all), so
+  // the list can tell "no home game this week" from "no schedule that reaches this week"
+  const gameSrc = {};
+  // sports whose schedule can't vouch for the week from t: not live, the saved copy older than a day, and its last known
+  // game before the week is out (games a saved copy lists are still true; a season past it is unknown, not empty)
+  const unsureSports = (t) => Object.keys(SPORTS).filter((k) => {
+    const S = gameSrc[k];
+    if (S === undefined || (S && S.live)) return false;
+    return !S || (t - S.fetched > DAY && S.last < t + 8 * DAY);
+  });
   const gameTitle = (g) => `${g.away.name} at ${g.home.name}`;
   function parseSchedule(j, key) {
     const sp = SPORTS[key], out = [];
@@ -734,25 +785,43 @@ export async function init(app) {
   async function loadGames() {
     const mock = params.get("gameday");
     if (mock && /^(football|hockey|basketball|mbb|wbb)$/.test(mock)) { games.push(mockGame(mock)); gamesState = "ok"; afterGames(); return; }
+    const keys = Object.keys(SPORTS);
     // a trimmed copy is kept for a few hours: the schedules are ~35 KB each over the wire
-    const CK = "small-osu-games-v1";
+    const CK = "small-osu-games-v2";
     try {
       const c = JSON.parse(localStorage.getItem(CK) || "null");
       // (not on a game day: scores and states move then, and the live poll only covers the hours round a game)
       const gameDay = c && Array.isArray(c.games) && c.games.some((g) => Math.abs(Date.parse(g.date) - Date.now()) < 14 * HOUR);
       if (c && Date.now() - c.t < 6 * HOUR && Array.isArray(c.games) && !gameDay) {
         for (const g of c.games) games.push(Object.assign(g, { sp: SPORTS[g.key], date: new Date(g.date) }));
+        for (const k of keys) gameSrc[k] = { live: true };
         gamesState = "ok"; afterGames(); return;
       }
     } catch { /* no storage */ }
-    const keys = Object.keys(SPORTS);
-    const res = ESPN_BLOCKED ? keys.map(() => ({ status: "rejected" })) : await Promise.allSettled(keys.map((k) => getJSON(`${ESPN}${SPORTS[k].path}/teams/${OSU}/schedule`, 20000)));
+    // ESPN's schedule answers with the season type in progress (from December the postseason, empty until the bracket is
+    // set, without the regular season), so ask for the regular season and the postseason by name and merge them
+    const TYPES = [2, 3];
+    const res = ESPN_BLOCKED ? [] : await Promise.allSettled(keys.flatMap((k) => TYPES.map((ty) => getJSON(`${ESPN}${SPORTS[k].path}/teams/${OSU}/schedule?seasontype=${ty}`, 20000))));
     let any = false, live = 0;
     for (let n = 0; n < keys.length; n++) {
-      let j = res[n].status === "fulfilled" ? res[n].value : null;
-      if (j) live++;
-      // ESPN unreachable: the snapshot tools/fetch-events.mjs saved (same shape)
-      if (!j) { const snap = await snapshot(); j = snap && snap.games && snap.games[keys[n]]; }
+      const got = TYPES.map((ty, i) => res[n * TYPES.length + i]).filter((r) => r && r.status === "fulfilled" && r.value).map((r) => r.value);
+      const seen = new Set();
+      let j = got.length ? { events: got.flatMap((x) => x.events || []).filter((e) => e && !seen.has(String(e.id)) && seen.add(String(e.id))) } : null;
+      if (got.length === TYPES.length) { live++; gameSrc[keys[n]] = { live: true }; }
+      // half an answer: fill in from the snapshot (its games the live answer doesn't have), and trust it as far as the
+      // snapshot goes
+      else if (j) {
+        const snap = await snapshot(), S = snap && snap.games && snap.games[keys[n]];
+        if (S) j.events.push(...(S.events || []).filter((e) => !seen.has(String(e.id))));
+        gameSrc[keys[n]] = { fetched: Date.parse((S && S.fetched) || (snap && snap.fetched)) || 0, last: Math.max(0, ...j.events.map((e) => Date.parse(e.date) || 0)) };
+      }
+      // ESPN unreachable: the snapshot tools/fetch-events.mjs saved (same shape; each sport says when it was fetched)
+      if (!j) {
+        const snap = await snapshot();
+        j = snap && snap.games && snap.games[keys[n]];
+        const fetched = Date.parse((j && j.fetched) || (snap && snap.fetched)) || 0;
+        gameSrc[keys[n]] = j ? { fetched, last: Math.max(0, ...((j.events || []).map((e) => Date.parse(e.date) || 0))) } : null;
+      }
       if (j) { any = true; games.push(...parseSchedule(j, keys[n])); }
     }
     games.sort((a, b) => a.date - b.date);
@@ -881,9 +950,11 @@ export async function init(app) {
   }
 
   // ---------------------------------------------------------------- live polling (real clock only)
-  let pollTimer = 0;
+  let pollTimer = 0, pollGen = 0;
   async function poll() {
-    pollTimer = 0;
+    // one loop: a poll started while another waits on ESPN (back to live mid-request) supersedes it
+    const gen = ++pollGen;
+    clearTimeout(pollTimer); pollTimer = 0;
     const now = app.now(), t = now.getTime();
     let next = 5 * MIN;
     for (const g of games) {
@@ -915,7 +986,7 @@ export async function init(app) {
       } catch { g.polled = g.polled || 1; }
       if (due && g.state !== "post") next = Math.min(next, 30000);
     }
-    pollTimer = setTimeout(poll, next);
+    if (gen === pollGen) pollTimer = setTimeout(poll, next);
   }
   document.addEventListener("visibilitychange", () => { if (!document.hidden && pollTimer) { clearTimeout(pollTimer); poll(); } });
 
@@ -1010,7 +1081,7 @@ export async function init(app) {
     } else {
       note = st.state === "pre" ? "Fans head to the arena in the hour before the start." : st.state === "in" ? "The arena is full." : over ? "" : "The crowd is heading out.";
     }
-    const simNote = st.sim && (simulated || g.mock) ? `<p class="gd-sim">${g.mock ? "A mock game for testing" : "The clock is simulated"}: the score is made up.</p>` : "";
+    const simNote = st.sim && (simulated || g.mock) ? `<p class="gd-sim">${g.mock ? "A mock game for testing" : "The clock is a preview"}: the score is made up.</p>` : "";
     const body = `<div class="gd-card"><div class="gd-board">${side(g.away, sc ? sc[1] : null)}${side(g.home, sc ? sc[0] : null)}</div>` +
       `<div class="gd-status">${status}</div>${note ? `<p class="gd-note">${esc(note)}</p>` : ""}${simNote}` +
       (g.link ? `<a class="ev-link" href="${esc(g.link)}" target="_blank" rel="noopener noreferrer">Game page on ESPN<span aria-hidden="true"> ↗</span></a>` : "") +
@@ -1085,8 +1156,11 @@ export async function init(app) {
     if (!v) return;
     const [px, py] = view.groundToScreen(v.x, v.y, v.h + 6);
     const c = chipCanvas(g, now);
-    const x0 = Math.round(px - c.w / 2), y0 = Math.round(py - c.h - 8 - Math.min(40, view.s * 8));
+    let x0 = Math.round(px - c.w / 2), y0 = Math.round(py - c.h - 8 - Math.min(40, view.s * 8));
     if (x0 > view.w || y0 > view.h || x0 + c.w < 0 || y0 + c.h < 0) return;
+    // the score stays readable: out from under the bar, the map buttons, the status line and an open card
+    const ui = UI();
+    if (ui && ui.keepClear) [x0, y0] = ui.keepClear(x0, y0, c.w, c.h).map(Math.round);
     ctx.drawImage(c.cv, x0, y0, c.w, c.h);
     CHIPS.push({ g, x0, y0, x1: x0 + c.w, y1: y0 + c.h });
   }
@@ -1976,11 +2050,33 @@ export async function init(app) {
     if (p.id === "gameday") { updateGameStatus(); if (!p.on) UI()?.closeCard?.("game"); }
   });
   app.on("theme", () => { chipCache.clear(); });
-  const tickMs = simulated && speed > 1 ? Math.max(1000, 30000 / speed) : 30000;
-  setInterval(() => { refreshEvents(); refreshGames(); }, tickMs);
+  let tickTimer = 0, tickEvery = 0;
+  function armTick() {
+    const ms = simulated && speed > 1 ? Math.max(1000, 30000 / speed) : 30000;
+    if (ms === tickEvery) return;
+    tickEvery = ms;
+    clearInterval(tickTimer);
+    tickTimer = setInterval(() => { refreshEvents(); refreshGames(); }, ms);
+  }
+  armTick();
   // scores of a simulated game change between ticks: look every few seconds while one is on
   setInterval(() => { if (active.some((g) => g.mock || simulated)) gameChanged(); }, 5000);
-  function afterGames() { refreshGames(); if (!simulated && !ESPN_BLOCKED && games.some((g) => !g.mock)) poll(); }
+  function afterGames() {
+    refreshGames();
+    if (!simulated && !ESPN_BLOCKED && games.some((g) => !g.mock)) { if (pollTimer) clearTimeout(pollTimer); poll(); }
+  }
+  // The clock moved (app.setClock): today's events, the games' states and the simulated scores for the new moment.
+  // Back on the real clock, the live scores are asked for again at once; on a previewed clock they are made up.
+  app.on("clock", (c) => {
+    const was = simulated;
+    simulated = !!c.simulated; speed = c.speed || 1;
+    armTick();
+    lastGameKey = "";
+    refreshEvents();
+    if (gamesState === "ok") {
+      if (was && !simulated) afterGames(); else refreshGames();
+    }
+  });
 
   app.events = {
     get list() { return events.list.map(({ place, ...e }) => ({ ...e, place: place ? place.name : null })); },
@@ -1993,12 +2089,13 @@ export async function init(app) {
       const sc = {};
       for (const [k, S] of Object.entries(scenes)) if (S) sc[k] = { live: !!S.live, ms: Math.round(S.ms), gates: S.tree.gates.length, src: S.src.length, tents: S.tents ? S.tents.length : 0, routes: S.routes.size };
       const F = Math.max(1, PERF.frames), ms = Object.fromEntries(Object.entries(PERF).filter(([k]) => k !== "frames").map(([k, v]) => [k, +(v / F).toFixed(2)]));
-      return { schedules: gamesState, fans: nFans, scenes: sc, now: { ...sceneNow }, msPerFrame: ms, frames: PERF.frames };
+      return { schedules: gamesState, sources: { ...gameSrc }, fans: nFans, scenes: sc, now: { ...sceneNow }, msPerFrame: ms, frames: PERF.frames };
     },
     openEvent: (id) => openEventById(id),
     openList, openGame: (id) => { const g = games.find((x) => x.id === id) || active[0]; if (g) openGameCard(g, true); },
     // keep the chip of a final over its venue until a moment (ms): test({ id, sport, date, venue, home, away }) → bool,
     // home and away being { abbr, name, score }
+    crowd: { venues, sceneOf, routeOf },   // the venues and the walks to them, for other crowds (calendar.js: commencement)
     keepFinal: (test, until) => { if (typeof test === "function" && +until > 0) { keptFinals.push({ test, until: +until }); refreshGames(); } },
   };
 
@@ -2032,6 +2129,8 @@ function injectStyle() {
 .ev-st-btn:hover { color: var(--scarlet); }
 .ev-st-btn:focus-visible { outline: 2px solid var(--scarlet); outline-offset: 2px; }
 .ev-st-flag { width: 8px; height: 10px; border-left: 1.5px solid currentColor; position: relative; opacity: .8; }
+.ev-st-unknown .ev-st-flag { opacity: .45; }
+.ev-st-unknown .ev-st-flag::after { border-left-color: var(--mute); }
 .ev-st-flag::after { content: ""; position: absolute; left: 0; top: 0; border-left: 7px solid var(--scarlet); border-top: 3px solid transparent; border-bottom: 3px solid transparent; }
 .gd-mute { color: var(--mute); font-weight: 500; }
 .gd-live { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--scarlet); box-shadow: 0 0 0 0 rgba(179,32,42,.5); animation: gd-pulse 2s infinite; }
@@ -2061,6 +2160,8 @@ function injectStyle() {
 .ev-row-t { color: var(--ink); font-weight: 600; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
 .ev-row-sub { color: var(--mute); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
 .ev-empty { color: var(--mute); font-size: 13px; margin: 2px 0 6px; }
+.ev-empty a { color: var(--scarlet); font-weight: 600; text-decoration: none; }
+.ev-empty a:hover { text-decoration: underline; }
 .gd-board { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 8px; }
 .gd-team { display: flex; align-items: center; gap: 9px; font: 600 15px/1.2 var(--sans, sans-serif); color: var(--ink); }
 .gd-sw { width: 12px; height: 16px; border-radius: 3px; background: linear-gradient(90deg, var(--c) 0 62%, var(--c2) 62%); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }

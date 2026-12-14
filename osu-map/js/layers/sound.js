@@ -15,21 +15,34 @@
 // say are on screen (app.whimsy). Close up, local sounds are louder; far out, a faint wash.
 //
 // app.sound = { cue(name, { x, y }?) → bool, on, state, volume, debug() } — names: squirrel, quack, honk, bark, chirp,
-// flock, rustle, crunch, snowball, hiss, pop. A cue at a ground point is panned by where it is on screen and quieter
+// flock, rustle, crunch, snowball, hiss, pop, chime. A cue at a ground point is panned by where it is on screen and quieter
 // off screen. Test switches: ?sound=on (start enabled; still waits for a gesture where the browser requires one),
 // ?sound=debug (on, and app.sound._graph exposes the context and buses for measuring; app.sound.debug() always works).
+//
+// Orton Hall's chimes: with Orton Hall near the view, its tower plays Westminster-style quarters (the old Cambridge
+// chimes, long in the public domain) on each quarter hour and strikes the hour, 7 a.m. to 10 p.m. campus time; ?bells=1
+// rings them at every hour. Synthesized bells (a few inharmonic partials each), panned and quieter with distance like
+// the cues. A clock that jumps (a simulated clock set to another time) rings nothing until the next quarter it reaches.
 
-const CUE_NAMES = ["squirrel", "quack", "honk", "bark", "chirp", "flock", "rustle", "crunch", "snowball", "hiss", "pop"];
+const CUE_NAMES = ["squirrel", "quack", "honk", "bark", "chirp", "flock", "rustle", "crunch", "snowball", "hiss", "pop", "chime"];
 const TICK_MS = 250;
 const GESTURES = ["pointerdown", "pointerup", "keydown", "touchend", "click"];
-const MAX_VOICES = { cue: 6, critter: 3, bird: 10, fx: 8 };
+const MAX_VOICES = { cue: 6, critter: 3, bird: 10, fx: 8, bell: 14 };
 const BASE_VOLUME = 0.6;        // the master, before the user's volume and the ambient-mode duck
 const OUT_GAIN = 0.62;          // after the limiter (whose make-up gain lifts everything a little): peaks stay < −3 dBFS
 const BED_MIN = 0.003;          // a bed quieter than this (≈ −62 dBFS) is not worth running
 const LN_FAR = Math.log(0.3), LN_NEAR = Math.log(8);     // view.s (CSS px per metre): whole campus … street level
 
 // cue loudness, so that each peaks about alike (measured on the cue bus: −25…−33 dBFS at a gesture's full strength)
-const CUE_GAIN = { squirrel: 0.5, quack: 1.0, honk: 0.85, bark: 0.5, chirp: 0.3, flock: 1.2, rustle: 0.9, crunch: 1.2, snowball: 0.55, hiss: 0.8, pop: 0.42 };
+const CUE_GAIN = { squirrel: 0.5, quack: 1.0, honk: 0.85, bark: 0.5, chirp: 0.3, flock: 1.2, rustle: 0.9, crunch: 1.2, snowball: 0.55, hiss: 0.8, pop: 0.42, chime: 0.45 };
+
+// a bell: partials [ratio to the strike note, loudness, seconds to die away] (hum, prime, minor third, fifth, nominal…)
+const BELL = [[0.5, 0.3, 6], [1, 0.55, 4.2], [1.19, 0.3, 2.8], [1.5, 0.14, 2.2], [2, 0.36, 2.4], [2.52, 0.1, 1.4], [3.01, 0.06, 1.1]];
+// Westminster-style quarters in E (G#4 F#4 E4 B3), the five changes, and which play at :15, :30, :45 and :00
+const BELL_NOTES = { G: 415.3, F: 369.99, E: 329.63, B: 246.94 };
+const CHANGES = ["GFEB", "EGFB", "EFGE", "GEFB", "BFGE"];
+const QUARTERS = [[1, 2, 3, 4], [0], [1, 2], [3, 4, 0]];
+const HOUR_BELL = 164.81;   // E3: the hour
 
 // traffic over the day (Columbus local hour), weekday; weekends are lighter in the morning
 const TRAFFIC = [0.16, 0.1, 0.08, 0.08, 0.12, 0.26, 0.5, 0.85, 1, 0.8, 0.7, 0.72, 0.76, 0.72, 0.72, 0.8, 0.95, 1, 0.82, 0.64, 0.52, 0.42, 0.32, 0.22];
@@ -79,7 +92,8 @@ export function init(app) {
 
   let ctx = null, G = null, grids = null, timer = 0, offTimer = 0, armed = false, lastTick = 0, tickN = 0, tickErr = false;
   let volume = 1;
-  const live = { cue: 0, critter: 0, bird: 0, fx: 0, nodes: 0, made: 0 };
+  const live = { cue: 0, critter: 0, bird: 0, fx: 0, bell: 0, nodes: 0, made: 0 };
+  const bellQ = [];          // Orton Hall's strikes still to come: [ctx time, frequency, loudness, pan]*
   const perf = { ticks: 0, ms: 0, max: 0, buildMs: 0, gridMs: 0 };
   const mix = {};            // the latest levels, for debug()
   const ua = navigator.userActivation;
@@ -126,6 +140,7 @@ export function init(app) {
   }
   function stop() {
     disarm(); stopTimer();
+    bellQ.length = 0;
     if (!ctx || ctx.state !== "running") return;
     if (G) fadeMaster(0, 0.08);
     clearTimeout(offTimer);
@@ -311,7 +326,7 @@ export function init(app) {
 
   // ---------------------------------------------------------------- the graph
   // master → limiter → out → speakers. Into the master: the ambience buses, the cue bus, the reverb's return.
-  const BUSES = ["wind", "leaves", "rain", "thunder", "traffic", "cars", "crowd", "water", "crickets", "steam", "birds", "critters", "cues"];
+  const BUSES = ["wind", "leaves", "rain", "thunder", "traffic", "cars", "crowd", "water", "crickets", "steam", "birds", "critters", "cues", "bells"];
   function build() {
     const t0 = performance.now();
     G = { bus: {}, beds: {} };
@@ -325,7 +340,7 @@ export function init(app) {
     G.verb.channelCount = 1; G.verb.channelCountMode = "explicit";
     G.verbRet = gainN(0.3);
     G.verb.connect(G.verbRet); G.verbRet.connect(G.master);
-    const SENDS = { birds: 0.55, critters: 0.35, cues: 0.25, thunder: 0.5, crowd: 0.12 };
+    const SENDS = { birds: 0.55, critters: 0.35, cues: 0.25, thunder: 0.5, crowd: 0.12, bells: 0.6 };
     for (const name of BUSES) {
       const g = gainN(1);
       if (name === "birds") { G.birdTop = filt("lowpass", 7000, 0.4); g.connect(G.birdTop); G.birdTop.connect(G.master); }   // tame the brightest whistles
@@ -679,6 +694,7 @@ export function init(app) {
       blip(env.gain, v.t0, 0.06, d, 0.12, k);
       v.end = v.t0 + 0.06 + d + 0.6;
     },
+    chime(v, k) { bellPartials(v, 830.6 * rnd(0.995, 1.005), k, v.t0); },   // one small, high bell
     pop(v, k) {               // a soft "bloop"
       const o = v.osc("sine", 900), og = v.gain(0), w = v.noise("white"), hp = v.filt("highpass", 2500, 0.7), wg = v.gain(0);
       o.connect(og); og.connect(v.out); w.connect(hp); hp.connect(wg); wg.connect(v.out);
@@ -689,6 +705,71 @@ export function init(app) {
       v.end = t + 0.25;
     },
   };
+
+  // One bell strike on a voice: its partials, struck softly (a fast rise) and dying away, through a gentle lowpass.
+  function bellPartials(v, f, k, t) {
+    const lp = v.filt("lowpass", 3400, 0.5);
+    lp.connect(v.out);
+    let end = t;
+    for (const [r, a, d] of BELL) {
+      const o = v.osc("sine", f * r * rnd(0.999, 1.001), t), g = v.gain(0);
+      o.connect(g); g.connect(lp);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(a * k, t + 0.006); g.gain.setTargetAtTime(0, t + 0.006, d / 4);
+      if (t + d * 1.15 > end) end = t + d * 1.15;
+    }
+    v.end = end;
+  }
+
+  // ---------------------------------------------------------------- Orton Hall's chimes
+  const BELLS_ANY_HOUR = /^(1|on|true|yes)$/.test((app.params.get("bells") || "").trim().toLowerCase());
+  const tower = (() => {
+    const spec = app.data && app.data.landmarks && app.data.landmarks.orton;
+    const o = spec && Array.isArray(spec.orn) ? spec.orn.find((q) => q && q.type === "tower") : null;
+    return o ? { x: o.x, y: o.y, z: (o.belfry && o.belfry[1]) || o.z1 || 25 } : null;
+  })();
+  let bellMs = 0, bellQuarter = -1;
+  const bellLog = { rung: 0, last: "", strikes: 0 };
+  // a clock moved to another time drops what was still to strike for the old one, and rings again from the next quarter
+  app.on("clock", (c) => { if (c && Math.abs(c.jump) > 1000) { bellQ.length = 0; bellMs = 0; } });
+  function bells(t) {
+    if (!tower) return;
+    // strikes due in the next half second become voices (scheduled ahead of time so the rhythm is exact)
+    while (bellQ.length && bellQ[0][0] < t + 0.5) {
+      const [at, f, k, pan] = bellQ.shift();
+      if (at < t - 0.2) continue;
+      const vo = voice("bell", G.bus.bells, pan, Math.max(at, t + 0.01));
+      if (!vo) continue;
+      bellPartials(vo, f, k, vo.t0);
+      if (vo.play()) bellLog.strikes++;
+    }
+    const ms = app.now().getTime(), q = Math.floor(ms / 900000);
+    // a clock that jumped (or ran backwards) rings nothing: wait for the next quarter it reaches
+    const jumped = !bellMs || ms < bellMs || ms - bellMs > 120000;
+    bellMs = ms;
+    if (jumped || q === bellQuarter) { bellQuarter = q; return; }
+    bellQuarter = q;
+    let h = 0, m = 0;
+    for (const p of FMT.formatToParts(new Date(q * 900000))) { if (p.type === "hour") h = +p.value % 24; else if (p.type === "minute") m = +p.value; }
+    if (!BELLS_ANY_HOUR && (h < 7 || h > 22 || (h === 22 && m > 0))) return;
+    if (bellQ.length) return;   // (a fast clock: the last chime is still going)
+    // how near: the distance from the middle of the view, the zoom, and (like the cues) how far off screen it is
+    const v = app.view, [cx, cy] = v.centreGround(), d = Math.hypot(tower.x - cx, tower.y - cy);
+    const [px, py] = v.groundToScreen(tower.x, tower.y, tower.z);
+    const off = Math.max(0, -px, px - v.w, -py, py - v.h);
+    const g = (1 / (1 + (d / 320) ** 2)) * lerp(0.45, 1, L.close) / (1 + (off / (0.35 * Math.max(300, v.w))) ** 2);
+    if (g < 0.06) return;
+    const pan = clamp((px - v.w / 2) / (v.w / 2), -1, 1) * 0.6, k = 0.1 * 0.45 * g;
+    let at = t + 0.3;
+    for (const c of QUARTERS[Math.round(m / 15) % 4]) {
+      const notes = CHANGES[c];
+      for (let i = 0; i < 4; i++) { bellQ.push([at, BELL_NOTES[notes[i]], k * (i === 3 ? 1 : 0.85), pan]); at += i === 3 ? 1.7 : 0.75; }
+    }
+    if (m === 0) {
+      at += 1.6;
+      for (let i = 0, n = h % 12 || 12; i < n; i++) { bellQ.push([at, HOUR_BELL, k * 1.15, pan]); at += 2.6; }
+    }
+    bellLog.rung++; bellLog.last = `${h}:${String(m).padStart(2, "0")}`;
+  }
 
   // A user cue: panned by where it is on screen, quieter off screen and when repeated in a burst.
   const lastCue = {}, recent = [];
@@ -932,6 +1013,7 @@ export function init(app) {
     const t = ctx.currentTime, W = app.weather || EMPTY, wh = app.whimsy || EMPTY, B = G.beds;
     listen();
     readClock();
+    bells(t);
     const { close, wash } = L;
     const season = (app.tileStyle && app.tileStyle.season) || "summer";
     const night = clamp(num(W.night, clk.h < 6 || clk.h > 20 ? 1 : 0), 0, 1);
@@ -1094,7 +1176,8 @@ export function init(app) {
     cues: CUE_NAMES.slice(),
     debug() {
       return { state: app.sound.state, ctx: ctx ? ctx.state : null, sampleRate: ctx ? ctx.sampleRate : null, mix: { ...mix },
-        voices: { cue: live.cue, critter: live.critter, bird: live.bird, fx: live.fx }, nodes: live.nodes, voicesMade: live.made,
+        voices: { cue: live.cue, critter: live.critter, bird: live.bird, fx: live.fx, bell: live.bell }, nodes: live.nodes, voicesMade: live.made,
+        bells: { ...bellLog, queued: bellQ.length, tower: !!tower },
         beds: G ? Object.fromEntries(Object.entries(G.beds).map(([k, b]) => [k, b.live ? "on" : "off"])) : {},
         ticks: perf.ticks, msTotal: +perf.ms.toFixed(2), msMax: +perf.max.toFixed(2), msPerTick: perf.ticks ? +(perf.ms / perf.ticks).toFixed(3) : 0,
         buildMs: +perf.buildMs.toFixed(1), gridMs: +perf.gridMs.toFixed(1), summary: G ? summary() : "" };

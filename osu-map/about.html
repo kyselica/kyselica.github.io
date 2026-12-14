@@ -6,12 +6,27 @@
 <title>About Small OSU</title>
 <meta name="description" content="How Small OSU, an unofficial illustrated live map of the Ohio State campus, is made, and who to thank for the data.">
 <meta name="theme-color" content="#f3eee2">
+<link rel="canonical" href="https://kyseli.ca/osu-map/about.html">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Small OSU">
+<meta property="og:title" content="About Small OSU">
+<meta property="og:description" content="How Small OSU, an unofficial illustrated live map of the Ohio State campus, is made, and who to thank for the data.">
+<meta property="og:url" content="https://kyseli.ca/osu-map/about.html">
+<meta property="og:locale" content="en_US">
+<meta property="og:image" content="https://kyseli.ca/osu-map/images/og.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="An illustrated isometric map of the Ohio State campus: the Oval, Thompson Library and Mirror Lake among autumn trees in evening light.">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 5 29 11.5 16 18 3 11.5z' fill='%23dfe3bf' stroke='%232a2622' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M3 11.5 16 18v7.5L3 19z' fill='%23b3202a'/%3E%3Cpath d='M16 18 29 11.5V19l-13 6.5z' fill='%23861820'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=Inter:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="css/app.css?v=20261128">
-<script type="module" src="js/rivalry.js?v=20261128"></script>
+<link rel="stylesheet" href="css/app.css?v=20261214">
+<script type="module" src="js/rivalry.js?v=20261214"></script>
 </head>
 <body>
 <script>
@@ -55,32 +70,73 @@
     <p><b>Unofficial.</b> Small OSU is a fan project. It is not affiliated with, endorsed by or sponsored by The Ohio State University, and it uses none of the university's logos or marks. For official maps, bus times and campus information, use the university's own sites.</p>
   </div>
 
+  <h2>What's live, and what isn't</h2>
+  <p>Some of what you see is real, right now:</p>
+  <ul>
+    <li><b>Buses.</b> Campus bus positions, routes and stops come from the Ohio State CABS feed every few seconds. Evenings and weekends only a route or two run, so a quiet map is often an honest one.</li>
+    <li><b>The sky.</b> Temperature, cloud, rain and snow come from <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>, and the light follows the sun over Columbus: golden hours, dusk, lit windows at night.</li>
+    <li><b>The clock.</b> The time in the status line is the time in Columbus, wherever you are, and the map's day follows it.</li>
+    <li><b>Game days.</b> Football at Ohio Stadium, and hockey and basketball at the Schottenstein Center, from the public schedules and live scores on ESPN. Crowds gather before a game, and the live score shows over the stadium or the arena while it is played.</li>
+    <li><b>Campus events.</b> Today's events from the Student Life calendar, flagged on their buildings.</li>
+    <li><b>Aircraft</b> overhead, from public flight-tracking feeds, where the map can reach them.</li>
+  </ul>
+  <p>The rest is a simulation, made to look like a campus going about its day rather than to report on one. Students walk the real paths and cars drive the real streets, busier between classes and quieter at night. Food delivery robots roll between dining halls and drop-off points from 7 a.m. to 9 p.m.; click one to see its made-up route and a campus photo by Jodi Miller from <a href="https://alumnimagazine.osu.edu/story/fetch-rover-fetch" target="_blank" rel="noopener">Ohio State Alumni Magazine</a>. Squirrels, dogs, ducks and geese, birds at dusk, pickup games, falling leaves, snowmen on a snow day, steam from the power plant and which windows are lit are all invented, following the hour, the season and the weather. None of them is anyone's real position.</p>
+
+  <h2>Finding things</h2>
+  <p>The search box takes a building's name or the short one people use, a street address, a class room by its building code (“DL 0113” is in Dreese Laboratories), a bus stop or a route, or a need: “coffee”, “somewhere to eat”, “a library”, “parking”, “groceries” or “pharmacy” list the nearest first. Click into the empty box and “Show me something” takes you to something alive on the map right now, a squirrel or a pickup game or geese going over, and says what it is.</p>
+  <p>A building's card gives its floors, height and year where those are known, its address, and the bus stops nearest on foot: the minutes' walk to each, and the next buses there, live.</p>
+
+  <h2>Getting somewhere</h2>
+  <p>Directions, on a place's card, draws a walking route along the mapped footpaths, with the minutes at an easy 3 mph and whether it fits in a 15-minute class change. Choose the other end by clicking a building, a bus stop or a spot on the map, or by searching for it. If you have pressed the locate button, directions start from where you are and follow you as you walk.</p>
+
+  <h2>Sending a place</h2>
+  <p>The address bar always holds the current view, so a reload keeps your place, and it holds the card you have open too: a link copied from Orton Hall's card opens Orton Hall's card, and a link copied from a walking route opens the same route. To send a spot of open ground, right-click it (press and hold on a phone, or move the map and press D) to drop a pin there. The Share button copies the link, or saves a picture of the map as it is drawn, with a caption.</p>
+
+  <h2>Another time</h2>
+  <p>Click the time in the status line to open the campus clock. Slide through the day, run a time-lapse, or pick a season, a sky and snow on the ground. A few moments are one tap each (golden hour, a snowy evening, a summer storm); one that belongs to another season moves the date there too, so a golden hour chosen in December is an October evening. A scarlet Preview mark stays beside the time until you go back to live, and a link copied meanwhile opens the same scene. The buses and aircraft stay the real ones, right now.</p>
+
+  <h2>What a card remembers</h2>
+  <p>About two dozen of the best-known places, Orton Hall, Thompson Library, Mirror Lake, the Oval and Ohio Stadium among them, carry a line or two of history on their cards, with the architect and the year where the sources agree. It is written mostly from Ohio State University Libraries' University Archives, its historical walking tour and Buckeye Stroll, with a few facts from the buildings' own pages and from Wikipedia, which is used only beside a second source. Every card links the pages it came from.</p>
+  <p>Ten of them make the history walk: a loop round the Oval and Mirror Lake, from University Hall to Thompson Library, about twelve minutes on foot. Search for “history walk”, or find it under the empty search box; each stop opens its card, and the panel gives the minutes to the next stop along the real footpaths. With the locate button on, it tells you how far you are from each stop.</p>
+
+  <h2>The campus calendar</h2>
+  <p>The map keeps a few of the campus's own seasons, on the dates in the University Registrar's academic calendar. From the week before Thanksgiving to the end of January, the lights of Light Up the Lake come on round Mirror Lake at dusk; they are a drawing of the display that the student organisation Ohio Staters, Inc. puts up, not a view of it. In finals week the libraries stay lit all night while the classroom buildings round them go mostly dark, and the status line says so. On autumn commencement day graduates in caps and gowns walk to the Schottenstein Center with their families, gather round its doors and throw their caps when the ceremony is over: a simulation of the day, at the place and hour the university gives; over the winter and summer breaks the status line says so and when classes begin again. With Sound on (in Layers), Orton Hall's tower chimes the quarter hours from 7 a.m. to 10 p.m. when the map is near it; the real chimes have played there since 1915.</p>
+
   <h2>How it's made</h2>
   <ol class="steps">
     <li><b>OpenStreetMap geometry.</b> Every building, street, path, lamp post and patch of grass comes from <a href="https://www.openstreetmap.org/" target="_blank" rel="noopener">OpenStreetMap</a>, the map the world edits together, and so do most of the trees. A small build script turns it into one compact file of footprints, heights, roof shapes and road widths, and plants generated trees in woods and leafy back gardens where the map draws none.</li>
     <li><b>An illustration, drawn in your browser.</b> Nothing here is a pre-rendered picture. The page projects that geometry into an isometric view (a camera tilted 30° down, in four directions) and paints it with a warm, hand-picked palette: brick and limestone walls, lit windows, soft shadows, the season's trees.</li>
     <li><b>Tiles in the background.</b> The map is cut into tiles that are painted by web workers on separate threads, so dragging stays smooth while new streets are drawn. Buses and people are drawn on top each frame, and buildings that stand in front of them are redrawn so they pass behind.</li>
-    <li><b>Live buses.</b> Campus bus positions, routes and stops come from the Ohio State CABS feed every few seconds. Evenings and weekends only a route or two run, so a quiet map is often an honest one.</li>
-    <li><b>The real sky.</b> Temperature, cloud, rain and snow come from <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>, and the light follows the sun over Columbus: golden hours, dusk, lit windows at night.</li>
-    <li><b>Simulated life.</b> Students walk the real paths and cars drive the real streets, busier between classes and quieter at night. Food delivery robots roll between dining halls and drop-off points from 7 a.m. to 9 p.m. Columbus time. Click one to see its simulated route and a campus photo by Jodi Miller from <a href="https://alumnimagazine.osu.edu/story/fetch-rover-fetch" target="_blank" rel="noopener">Ohio State Alumni Magazine</a>.</li>
   </ol>
 
   <h2>Getting around</h2>
   <div class="keys">
-    <span>Drag, or arrow keys</span><span>move around</span>
+    <span>Drag, or <kbd>←</kbd> <kbd>↑</kbd> <kbd>→</kbd> <kbd>↓</kbd></span><span>move around</span>
     <span>Scroll, pinch, <kbd>+</kbd> <kbd>−</kbd></span><span>zoom</span>
     <span><kbd>Q</kbd> <kbd>E</kbd></span><span>turn the view a quarter turn</span>
-    <span><kbd>/</kbd></span><span>search buildings, streets, places, stops and routes</span>
-    <span><kbd>Esc</kbd></span><span>close the open card or panel</span>
-    <span>Click a building</span><span>its name, height and the nearest bus stops</span>
+    <span><kbd>/</kbd> or <kbd>Ctrl</kbd> <kbd>K</kbd></span><span>search buildings, streets, places, stops and routes</span>
+    <span><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd></span><span>in the search list: pick a result and go there</span>
+    <span><kbd>S</kbd></span><span>show me something: glide to something alive on the map right now</span>
+    <span><kbd>N</kbd> <kbd>B</kbd></span><span>on the history walk: on to the next stop, or back one</span>
+    <span><kbd>Esc</kbd></span><span>close the search list, the open panel or the top card</span>
+    <span><kbd>P</kbd></span><span>save a picture of the map as it is now</span>
+    <span><kbd>?</kbd></span><span>the keyboard shortcuts, on the map</span>
+    <span>Click a building</span><span>its card: what it is, the nearest stops, directions, and for the best-known a line of history</span>
+    <span>Right-click, or press and hold</span><span>a spot of open ground: a pin there, and a link that opens it</span>
+    <span><kbd>D</kbd></span><span>a pin at the middle of the map, as a right-click there would</span>
   </div>
-  <p>The address bar always holds the current view, so a reload keeps your place, and the Share button copies a link to exactly what you're looking at.</p>
+
+  <h2>Privacy</h2>
+  <p>There are no accounts and nothing on the page counts or follows you. If you press the locate button, your position stays in your browser: it draws the dot and starts directions, and it is never sent anywhere, saved, or put in a link or a picture (though a link to a view centred on where you stand shows where that is, and the Share panel says so). The page remembers a few choices in your browser, such as light or dark panels and which layers are on. To draw the map it asks the bus, weather and score feeds and Google Fonts for what it needs, and they see the ordinary request any page makes.</p>
 
   <h2>Credits and licences</h2>
   <ul class="credits-list">
     <li><b>Map data © OpenStreetMap contributors</b>Available under the <a href="https://opendatacommons.org/licenses/odbl/" target="_blank" rel="noopener">Open Database License (ODbL)</a>. See <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">openstreetmap.org/copyright</a>. If something is missing or wrong, you can fix it there.</li>
     <li><b>Bus data: Ohio State CABS</b>Live vehicle positions, routes and stops from Ohio State's public <a href="https://ttm.osu.edu/cabs" target="_blank" rel="noopener">Campus Area Bus Service</a> feed. Route names and colours are theirs.</li>
     <li><b>Weather: Open-Meteo</b>Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>.</li>
+    <li><b>Building histories: Ohio State University Libraries</b>Written from the University Archives' <a href="https://library.osu.edu/walking-tour/" target="_blank" rel="noopener">historical walking tour</a> and <a href="https://library.osu.edu/osu-buckeye-stroll/" target="_blank" rel="noopener">Buckeye Stroll</a>, with a few facts checked against Wikipedia and the buildings' own pages. Each card links its sources.</li>
+    <li><b>Events, scores and aircraft</b>Campus events from the Ohio State Student Life calendar. Game schedules and live scores from ESPN. Aircraft positions from adsb.fi and adsb.lol.</li>
+    <li><b>Academic dates: Ohio State University Registrar</b>Term, finals and break dates from the <a href="https://registrar.osu.edu/academic-calendar/academic-calendar-5-year-view-2023-2028/" target="_blank" rel="noopener">academic calendar</a>. Light Up the Lake is put on by Ohio Staters, Inc.; the map's lights are a drawing of it.</li>
     <li><b>Type: Fraunces and Inter</b>Both from Google Fonts under the SIL Open Font License.</li>
     <li><b>Inspiration: Small SF</b>The idea of a small, illustrated, live city comes from <a href="https://smallsf.com/" target="_blank" rel="noopener">smallsf.com</a>.</li>
   </ul>

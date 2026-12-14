@@ -24,7 +24,7 @@
 // any hour on clear ground). The squirrels follow the shared "Wildlife" switch. app.whimsy.squirrels: how many are
 // on screen.
 import { pointIn } from "../core/scene.js";
-import { localTime, curve, makeRecorder } from "./life.js";
+import { localTime, curve, makeRecorder, addFinder, countWord } from "./life.js";
 
 // ------------------------------------------------------------------------------------------------ tables
 const SIM_S = 3.2;      // squirrels are simulated from this scale (CSS px per metre) up…
@@ -1423,6 +1423,7 @@ export function init(app) {
   app.on("layers", (p) => { if (p && p.id === "wildlife") { if (!p.on) { dropAll(); whimsy.squirrels = 0; if (cardH) cardH.close(); } tickAt = -1e9; app.requestRender("squirrels"); } });
   app.on("rotate", () => { HID.clear(); for (const S of live) { S.occR = -1; S.hidK = -1; } });
   app.on("weather", () => { condAt = -1e9; });
+  app.on("clock", () => { condAt = -1e9; tickAt = -1e9; });   // a jump of the clock: out or in their dens for the new hour
   app.on("style", () => { condAt = -1e9; HID.clear(); for (const S of live) S.hidK = -1; });
 
   app.addLayer({
@@ -1450,6 +1451,67 @@ export function init(app) {
       }
       app.requestRender("squirrels");
     },
+  });
+
+  // ---------------------------------------------------------------- finding them (ui/seek.js: "Squirrels")
+  // Where squirrels are out now, anywhere on the map: the same dens and the same turns in and out (present) as the
+  // simulation, worked out round the middle of the view and round the Oval (building the lawn grids, and the dens of a
+  // cell, here if they aren't yet: about as much as the simulation does the first time it is zoomed in on the Oval).
+  const FIND_R = 380;
+  function findOut(near) {
+    if (failed || !wildlifeOn()) return [];
+    readConditions(); condAt = performance.now();
+    if (C.act < 0.03 || !grids(1e9)) return [];
+    const tMin = app.now().getTime() / 60000, groups = new Map(), done = new Set();
+    for (const [fx, fy] of [[near.x, near.y], [ovalX, ovalY]]) {
+      const i0 = Math.max(0, Math.floor((fx - FIND_R - world.x0) / GC)), i1 = Math.min(GX - 1, Math.floor((fx + FIND_R - world.x0) / GC));
+      const j0 = Math.max(0, Math.floor((fy - FIND_R - world.y0) / GC)), j1 = Math.min(GY - 1, Math.floor((fy + FIND_R - world.y0) / GC));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const c = j * GX + i;
+        if (done.has(c)) continue;
+        done.add(c);
+        for (const den of densOf(c)) {
+          let n = 0;
+          for (let r = 0; r < den.n; r++) if (present(den, r, tMin)) n++;
+          if (!n) continue;
+          // one entry per named lawn (or per 120 m square off them), aimed at its busiest den
+          const k = den.place || `${Math.floor(den.x / 120)},${Math.floor(den.y / 120)}`;
+          const g = groups.get(k) || groups.set(k, { n: 0, best: null, bn: 0 }).get(k);
+          g.n += n;
+          if (n > g.bn || (n === g.bn && Math.hypot(den.x - near.x, den.y - near.y) < Math.hypot(g.best.x - near.x, g.best.y - near.y))) { g.best = den; g.bn = n; }
+        }
+      }
+    }
+    const out = [];
+    for (const g of groups.values()) {
+      const den = g.best;
+      out.push({
+        x: den.x, y: den.y, z: 0, key: `sq${den.t}`, title: g.n > 1 ? "Squirrels" : "A squirrel", what: g.n > 1 ? `${g.n > 12 ? "lots" : countWord(g.n)} out` : "out",
+        where: den.place || null, scale: 13, weight: Math.min(3, g.n),
+        open: () => openNear(den),
+      });
+    }
+    return out;
+  }
+  // after the glide: the card of one of the den's own squirrels (or of the nearest one out on screen)
+  function openNear(den) {
+    if (failed || !wildlifeOn()) return false;
+    manage(true);
+    let best = null, bd = Infinity;
+    for (const S of live) {
+      if (S.gone || S.leaving || !S.vis || S.a < 0.3) continue;
+      const d = S.den === den ? -1 : Math.hypot(S.x - den.x, S.y - den.y);
+      if (d < bd && d < 45) { bd = d; best = S; }
+    }
+    if (!best) return false;
+    openCard(best);
+    cue("squirrel", best.x, best.y, 0);
+    return true;
+  }
+  addFinder(app, {
+    id: "squirrels", label: "Squirrels", layers: ["wildlife"], rarity: 0.2,
+    words: ["squirrel", "squirrels", "acorn", "acorns", "fox squirrel", "grey squirrel", "gray squirrel"],
+    find: findOut,
   });
 
   app.squirrels = {

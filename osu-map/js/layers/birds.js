@@ -23,7 +23,7 @@
 // Test switches: ?birds=many (lots of waterfowl, any season, never frozen) · ?birds=dusk (a murmuration over the river
 // nearest the starting view, whatever the hour) · ?birds=geese (a V of geese across the view every 40 s) — combine with commas.
 import { pointIn } from "../core/scene.js";
-import { makeRecorder } from "./life.js";
+import { makeRecorder, addFinder } from "./life.js";
 
 // ------------------------------------------------------------------------------------------------ tables
 const SIM_S = 1.6;       // waterfowl are simulated from this scale (CSS px per metre) up…
@@ -1759,6 +1759,8 @@ export function init(app) {
     }
   });
   app.on("weather", () => { condAt = -1e9; });
+  // a jump of the clock: the groups wake, sleep, come and go for the new hour at the next tick (their plans are hashes of it)
+  app.on("clock", () => { condAt = -1e9; tickAt = -1e9; });
   app.on("rotate", () => { for (const B of bodies) for (const G of B.groups) { G.occR = -1; G.hidR = -1; for (const b of G.birds) b.nOcc = -1; } });
 
   app.addLayer({
@@ -1776,8 +1778,101 @@ export function init(app) {
     onClick: (t) => onClick(t),
   });
 
+  // ---------------------------------------------------------------- finding them (ui/seek.js: "Ducks", "Geese", "Starlings")
+  // The same groups, kinds, days and plans as the simulation: Mirror Lake and the water nearest the middle of the view
+  // are rasterised here if they haven't been yet (a few ms each); the geese overhead and the dusk murmuration from the
+  // same hashes of the clock that draw them.
+  const KIND_TEXT = ["a pair of mallards", "a little flock of mallards", "a mallard hen and her ducklings", "a gaggle of Canada geese", "a pair of Canada geese", "Canada geese with their goslings"];
+  function findWater(near, geese) {
+    if (failed || !wild()) return [];
+    readConditions(); condAt = performance.now();
+    tickClock(0);
+    const order = bodies.slice().sort((a, b) => (b.kind === "lake") - (a.kind === "lake") || Math.hypot(a.cx - near.x, a.cy - near.y) - Math.hypot(b.cx - near.x, b.cy - near.y));
+    let extra = 0;
+    for (const B of order) {
+      if (B.built) continue;
+      if (B.kind !== "lake" && (extra >= 2 || Math.hypot(B.cx - near.x, B.cy - near.y) > 1500 + B.rad)) continue;
+      if (B.kind !== "lake") extra++;
+      build(B);
+    }
+    const tMin = simMs / 60000, out = [];
+    for (const B of bodies) {
+      if (!B.built) continue;
+      for (const G of B.groups) {
+        if (!present(G)) continue;
+        const kind = groupKind(G);
+        if ((kind >= G_GEESE) !== geese) continue;
+        // where this 18 minutes' plan has them: on the water round their anchor, on the bank, or grazing a lawn
+        const plan = choosePlan(G, Math.floor((tMin + G.off) / SLOT));
+        const spot = plan === P_GRAZE ? lawnOf(G) : plan === P_BANK || plan === P_BANKSLEEP ? bankOf(G) : null;
+        const x = spot ? spot.x : G.ax, y = spot ? spot.y : G.ay;
+        const doing = C.isNight ? "asleep" : plan === P_GRAZE ? "grazing" : plan === P_BANK ? "resting on the bank" : "";
+        const water = /^(a pond|the )/i.test(B.name) ? B.name : "the " + B.name.replace(/^The /, "");
+        out.push({
+          x, y, z: 0, key: `wf${B.i}:${G.seed}`, title: geese ? "Canada geese" : "Ducks",
+          sub: `${KIND_TEXT[kind]}${doing ? ", " + doing : ""} ${plan === P_GRAZE || plan === P_BANK || plan === P_BANKSLEEP ? "by" : "on"} ${water.replace(/^the Mirror Lake/, "Mirror Lake")}`,
+          scale: 12, weight: B.kind === "lake" ? 2 : 1, open: () => openGroup(G),
+        });
+      }
+    }
+    return out;
+  }
+  function openGroup(G) {
+    if (failed || !wild()) return false;
+    manage(true);
+    let best = null, bd = Infinity;
+    const cands = G.live && G.birds.length ? G.birds : vis.slice(0, nVis);
+    for (const b of cands) {
+      if (!b || b.sx < -1e3 || b.sx < 0 || b.sy < 0 || b.sx > VW || b.sy > VH) continue;
+      const d = Math.hypot(b.sx - VW / 2, b.sy - VH / 2);
+      if (d < bd) { bd = d; best = b; }
+    }
+    if (!best) return false;
+    onClick({ kind: "bird", b: best });
+    return true;
+  }
+  addFinder(app, {
+    id: "ducks", label: "Ducks", layers: ["wildlife"], rarity: 0.3,
+    words: ["duck", "ducks", "mallard", "mallards", "duckling", "ducklings", "waterfowl"],
+    find: (near) => findWater(near, false),
+  });
+  addFinder(app, {
+    id: "geese", label: "Geese", layers: ["wildlife"], rarity: 0.45,
+    words: ["goose", "geese", "canada goose", "canada geese", "gosling", "goslings", "skein"],
+    find(near) {
+      const out = findWater(near, true);
+      // a V passing over: where it will be a couple of seconds from now (the glide), while it is over the map
+      if (!failed && wild()) {
+        const cur = Math.floor(simMs / 1000 / VSLOT), V = { x: 0, y: 0, z: 0, ux: 0, uy: 0, n: 0, seed: 0, hd: 0, armL: 1, armR: 1 };
+        for (let k = cur - 5; k <= cur; k++) {
+          if (!veeParams(k, V)) continue;
+          const x = V.x + V.ux * 18 * 2.5, y = V.y + V.uy * 18 * 2.5;
+          if (x < world.x0 + 200 || x > world.x1 - 200 || y < world.y0 + 200 || y > world.y1 - 200) continue;
+          const seed = V.seed, dir = COMPASS[Math.round((((V.hd % 360) + 360) % 360) / 45) % 8];
+          out.push({ x, y, z: V.z, key: `vee${seed}`, title: "Canada geese", sub: `${V.n} in a V overhead, heading ${dir}`, scale: 4, weight: 3, rare: true,
+            open: () => { for (let v = 0; v < nVees; v++) if (VEES[v].seed === seed && VEES[v].on) { onClick({ kind: "vee", V: { ...VEES[v], px: null, py: null } }); return true; } return false; } });
+        }
+      }
+      return out;
+    },
+  });
+  addFinder(app, {
+    id: "starlings", label: "Starlings at dusk", layers: ["wildlife"], rarity: 0.9,
+    words: ["starling", "starlings", "murmuration", "flock", "flocks"],
+    find() {
+      if (failed || !wild()) return [];
+      readConditions(); condAt = performance.now();
+      murmuration();
+      if (MUR.I < 0.08) return [];
+      return [{ x: MUR.rx, y: MUR.ry, z: 40, key: "murmuration", title: "Starlings", sub: "a murmuration over the Olentangy before they roost", scale: 1.3, weight: 3, rare: true,
+        open: () => { if (!MUR.onScreen) return false; onClick({ kind: "flock" }); return true; } }];
+    },
+  });
+
   app.birds = {
     get waterfowl() { return wfCount; },
+    // are the ponds and Mirror Lake iced over now? (calendar.js lays the holiday lights' sheen on the ice)
+    get frozen() { const t = performance.now(); if (t - condAt > 4000) { readConditions(); condAt = t; } return C.frozen; },
     get flock() { return app.whimsy.flock || 0; },
     debug: {
       conditions: C,

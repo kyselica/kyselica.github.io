@@ -22,7 +22,7 @@
 // ?curios=all: every kind at once, whatever the date, season and weather (one of each near the view the page opened
 // on, besides the day's own).
 import { pointIn } from "../core/scene.js";
-import { localTime, makeRecorder } from "./life.js";
+import { localTime, makeRecorder, addFinder } from "./life.js";
 
 // ------------------------------------------------------------------------------------------------ tables
 const MIN_S = 2;          // drawn from this scale (CSS px per metre) up, as the walkers are
@@ -1964,6 +1964,9 @@ export function init(app) {
   app.on("rotate", () => { for (const c of curios) { c.occR = -1; c.occ = null; c.hidR = -1; } });
   app.on("style", () => { for (const c of curios) { c.occR = -1; c.hidR = -1; } setTimeout(check, 0); });
   app.on("weather", () => setTimeout(check, 0));
+  // a jump of the clock (another hour, another day) may change what turns up; scrubbing sends many: look once it rests
+  let clockTimer = 0;
+  app.on("clock", () => { clearTimeout(clockTimer); clockTimer = setTimeout(check, 250); });
   // the first set once the map is up (placing them reads the map data: a few tens of ms), then a look now and then
   let started = false;
   const start = () => { if (started) return; started = true; try { build(); } catch (e) { failed = true; console.error("curios:", e); } };
@@ -1972,6 +1975,37 @@ export function init(app) {
   else app.on("ready", soon);
   setTimeout(start, 5000);
   setInterval(() => { if (started && !failed && !document.hidden) check(); }, 20000);
+
+  // ---------------------------------------------------------------- finding them (ui/seek.js: "A kite in a tree"…)
+  // The day's curios are placed campus-wide already: each kind answers with its own, from the same list that is drawn.
+  const FIND = {
+    kite: ["A kite in a tree", ["kite", "kites"], 0.75], duck: ["Rubber ducks", ["rubber duck", "rubber ducks", "rubber ducky"], 0.75],
+    chalk: ["Sidewalk chalk", ["chalk", "sidewalk chalk", "chalk drawing", "chalk drawings", "hopscotch"], 0.6],
+    balloon: ["A stray balloon", ["balloon", "balloons"], 0.6], hammock: ["A hammock", ["hammock", "hammocks"], 0.6],
+    picnic: ["A picnic", ["picnic", "picnics", "picnic blanket"], 0.55], frisbee: ["A frisbee on a roof", ["frisbee on a roof", "rooftop frisbee"], 0.65],
+    snowman: ["A snowman", ["snowman", "snowmen"], 0.7], leaves: ["A leaf pile", ["leaf pile", "leaf piles", "pile of leaves"], 0.55],
+    pumpkin: ["Porch pumpkins", ["pumpkin", "pumpkins", "jack o lantern"], 0.7], umbrella: ["A forgotten umbrella", ["umbrella", "umbrellas"], 0.45],
+    bike: ["A bike with a basket", ["bike with a basket", "bicycle"], 0.4], mitten: ["A lost mitten", ["mitten", "mittens", "lost mitten"], 0.5],
+    plane: ["A paper airplane", ["paper airplane", "paper plane", "paper aeroplane"], 0.55], chess: ["A chess game", ["chess", "chess game"], 0.55],
+    book: ["A library book", ["library book", "book on a bench"], 0.45], sock: ["A lost sock", ["sock", "lost sock"], 0.45],
+    beanie: ["A lamp post in a hat", ["beanie", "knitted hat", "yarn bomb"], 0.6], cone: ["A traffic cone", ["traffic cone", "cone"], 0.35],
+  };
+  const whereText = (w) => (!w || /^Somewhere/.test(w) ? undefined : /^(By|Along) /.test(w) ? w.charAt(0).toLowerCase() + w.slice(1)
+    : /^(A|An) /.test(w) ? `on ${w.charAt(0).toLowerCase() + w.slice(1)}` : `on ${w.replace(/^The /, "the ")}`);
+  for (const [kind, [label, words, rarity]] of Object.entries(FIND)) {
+    addFinder(app, {
+      id: `curio-${kind}`, label, words, rarity, group: "curios",
+      find() {
+        if (failed) return [];
+        if (!started) start(); else check();
+        return curios.filter((c) => c.kind === kind).map((c, k) => {
+          const a = anchorOf(c);
+          return { x: a.x, y: a.y, z: a.z, key: `curio-${kind}-${k}`, title: label, what: kind === "frisbee" && c.bname ? `on the roof of ${c.bname}` : "", where: kind === "frisbee" && c.bname ? "" : whereText(c.where),
+            scale: 14, open: () => { if (!curios.includes(c)) return false; openCard(c); cue(c); return true; } };
+        });
+      },
+    });
+  }
 
   // for tests: what's out today, and where (lat/lon, and the anchor in ground metres), and a card opened from here
   app.curios = {

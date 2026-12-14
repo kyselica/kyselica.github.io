@@ -1061,10 +1061,13 @@ export function init(app) {
   }
   function updateStatus(n = liveCount()) {
     const dot = (cls) => `<span class="bus-live ${cls}" aria-hidden="true"></span>`;
-    const running = n ? `${n} bus${n === 1 ? "" : "es"} running` : "No buses running right now";
+    // (the .more words go first when the status line is short of room; one span keeps them words, not flex items)
+    const running = n ? `${n} bus${n === 1 ? "" : "es"}<span class="more"> running</span>` : `No buses<span class="more"> running right now</span>`;
     let html;
-    if (mockMode) html = `${dot("on")}${running} (mock)`;
-    else if (transit.ok) html = `${dot(n ? "on" : "")}${running}`;
+    if (mockMode) html = `${dot("on")}<span>${running}<span class="more"> (mock)</span></span>`;
+    // beside a previewed clock (app.clock.simulated) the buses say they are the real ones, from right now
+    else if (transit.ok && app.clock && app.clock.simulated) html = `${dot(n ? "on" : "")}<span class="bus-st-now" title="The real buses, right now: previewing another time doesn't move them">${n ? `${n} bus${n === 1 ? "" : "es"}<span class="more"> live</span> now` : `No buses<span class="more"> running</span> now`}</span>`;
+    else if (transit.ok) html = `${dot(n ? "on" : "")}<span>${running}</span>`;
     else if (net.fails > 0 && (Date.now() - net.started > 12000 || net.fails >= routes.length)) html = `${dot("off")}Bus data unavailable`;
     else html = `${dot("")}Loading buses…`;
     if (html !== lastStatus) { lastStatus = html; UI()?.status?.("buses", html); }
@@ -1753,6 +1756,8 @@ export function init(app) {
       return id ? { kind: "stop", id } : null;
     },
     onClick(t) { openStop(t.id, { fly: false }); },
+    // picking a route's end: the stop is the place
+    onPick(t) { const st = stops.get(String(t.id)), ui = UI(); if (st && ui && ui.pickPlace) ui.pickPlace({ kind: "stop", stop: st.id, name: st.name, x: st.x, y: st.y, z: 0 }); },
     onHover(t, e) { setHover(t ? "stop" : null, t && t.id, e); },
   });
   // which stops are on screen, where (the same frame's projection serves dots, tiles' fallbacks and hits)
@@ -1891,7 +1896,7 @@ export function init(app) {
         // far out a bus is a marker drawn over everything
         for (let i = visBuses.length - 1; i >= 0; i--) {
           const T = visBuses[i];
-          if (!T.goneAt && (px - T.sx) ** 2 + (py - T.sy) ** 2 < R * R) return { kind: "bus", id: T.id };
+          if (!T.goneAt && !T.tagHid && (px - T.sx) ** 2 + (py - T.sy) ** 2 < R * R) return { kind: "bus", id: T.id };
         }
         return null;
       }
@@ -1911,6 +1916,8 @@ export function init(app) {
       return null;
     },
     onClick(t) { openVehicle(t.id, { fly: false }); },
+    // (a moving bus is no place to walk to: say so rather than drop a spot on the street under it)
+    onPick() { UI()?.toast?.("A bus won't wait: pick a stop, a building or a spot on the map"); },
     onHover(t, e) { setHover(t ? "bus" : null, t && t.id, e); },
   });
 
@@ -2149,12 +2156,28 @@ export function init(app) {
     return w;
   }
   const MARKER_FONT = ["700 8px Inter, system-ui, sans-serif", "700 6.6px Inter, system-ui, sans-serif"];
+  // The page lays boxes over the map (app.ui.chrome(): the bar, the map buttons, the status line, an open card) and a
+  // tag drawn under one is half hidden. A tag belongs to its bus, so rather than being pushed away from it, it fades out
+  // over the last TAG_FADE px before it would slip under one, and is neither drawn nor hit there. The boxes are the UI's
+  // cached list (read at most once a second); the fade depends on where the tag is, not on time, so it needs no frames.
+  const TAG_FADE = 10, NO_BOXES = [];
+  let pageBoxes = NO_BOXES;
+  function clearOfPage(x0, y0, x1, y1) {
+    let a = 1;
+    for (const q of pageBoxes) {
+      // the gap to the box (Chebyshev; negative both ways when they overlap)
+      const gap = Math.max(q[0] - x1, x0 - q[2], q[1] - y1, y0 - q[3]);
+      if (gap < TAG_FADE) a = Math.min(a, Math.max(0, gap / TAG_FADE));
+    }
+    return a;
+  }
   app.addLayer({
     id: "bus-tags", z: 92,
     fps: 0,   // markers and pills move with the buses (their layer asks for the frames); labels are still
     draw(ctx, f) {
       setCam();
       const s = cam.s;
+      pageBoxes = app.ui && app.ui.chrome ? app.ui.chrome() : NO_BOXES;
       // hovered or selected stop: its name
       if (app.layerEnabled("stops")) {
         const a = sel.kind === "stop" ? sel.id : null, b = hover.kind === "stop" ? hover.id : null;
@@ -2166,7 +2189,7 @@ export function init(app) {
         if (s < MARKER_S) { const hr = selectedRoute(); for (const T of visBuses) drawMarker(ctx, T, hr); }
         else for (const T of visBuses) {
           const hov = hover.kind === "bus" && hover.id === T.id;
-          if (s < 5 || hov || isHi(T)) { drawPill(ctx, T, hov); T.plF = f.frame; }
+          if ((s < 5 || hov || isHi(T)) && drawPill(ctx, T, hov)) T.plF = f.frame;
         }
       }
       if (hover.kind === "route" && app.layerEnabled("routes")) {
@@ -2203,7 +2226,10 @@ export function init(app) {
     const R = (app.mobile ? 8.5 : 7.5) + (isHi(T) ? 1.5 : 0);
     const route = T.route, col = route ? route.color : "#6d6e71";
     const x = T.sx, y = T.sy;
-    ctx.globalAlpha = T.alpha * T.appear * (hiRoute && route && route.code !== hiRoute ? 0.45 : 1);
+    const k = clearOfPage(x - R - 7, y - R - 7, x + R + 7, y + R + 7);
+    T.tagHid = k <= 0;
+    if (T.tagHid) return;
+    ctx.globalAlpha = T.alpha * T.appear * k * (hiRoute && route && route.code !== hiRoute ? 0.45 : 1);
     if (isHi(T)) {
       ctx.fillStyle = rgba(col, 0.25);
       ctx.beginPath(); ctx.arc(x, y, R + 7, 0, Math.PI * 2); ctx.fill();
@@ -2237,7 +2263,9 @@ export function init(app) {
     const tw = measure(ctx, font, text), w = tw + 10, h = 15;
     const x = T.sx, y = T.bb1 - 6;
     T.pl[0] = x - w / 2; T.pl[1] = y - h; T.pl[2] = x + w / 2; T.pl[3] = y + 3.5;   // for hits
-    ctx.globalAlpha = T.alpha * T.appear * (T.occ && !hov && !isHi(T) ? 0.75 : 1);
+    const k = clearOfPage(T.pl[0], T.pl[1], T.pl[2], T.pl[3]);
+    if (k <= 0) return false;
+    ctx.globalAlpha = T.alpha * T.appear * k * (T.occ && !hov && !isHi(T) ? 0.75 : 1);
     ctx.fillStyle = "rgba(40, 28, 18, .22)";
     roundRectPath(ctx, x - w / 2, y - h + 1.2, w, h, 7.5); ctx.fill();
     ctx.fillStyle = col;
@@ -2246,6 +2274,7 @@ export function init(app) {
     ctx.font = font; ctx.fillStyle = route ? route.ink : "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(text, x, y - h / 2 + 0.5);
     ctx.globalAlpha = 1;
+    return true;
   }
 
   function setHover(kind, id, e) {
@@ -2264,8 +2293,13 @@ export function init(app) {
     body.className = `bus-card bus-card-${kind}`;
     body.addEventListener("click", onCardClick);
     const token = {};
+    // a stop's card also offers what other modules do with a place (walking directions)
+    const st = kind === "stop" ? stops.get(id) : null;
+    const acts = st && ui.placeActions ? ui.placeActions({ kind: "stop", stop: st.id, name: st.name, x: st.x, y: st.y, z: 0 }, "transit") : null;
+    let cardBody = body;
+    if (acts) { cardBody = document.createElement("div"); cardBody.append(body, acts); }
     const h = ui.card({
-      id: "transit", title, subtitle, color, body, anchor,
+      id: "transit", title, subtitle, color, body: cardBody, anchor,
       onClose: () => {
         if (!card || card.token !== token) return;
         card = null;
@@ -2441,7 +2475,9 @@ export function init(app) {
     mock: mockMode,
     flyToRoute, openStop, openVehicle, openRoute,
     follow: setFollow,
-    departures: (id) => departuresAt(String(id)).map((d) => ({ routeCode: d.route ? d.route.code : "", vehicleId: d.T.id, destination: d.dest, at: new Date(d.at), delayed: d.delayed, estimated: d.est })),
+    // the stop card's "Next buses", soonest first; `at` is on the feed's clock, `secs` how far off it is now (≤ 60, or
+    // `due`, the card says "Due"), `estimated` worked out from the bus's position (a bus that sends no predictions)
+    departures: (id) => departuresAt(String(id)).map((d) => ({ routeCode: d.route ? d.route.code : "", vehicleId: d.T.id, destination: d.dest, at: new Date(d.at), secs: Math.round((d.at - serverNow()) / 1000), due: !!d.due, delayed: d.delayed, estimated: d.est })),
     debug: (id) => { const T = tracks.get(String(id)); return T && { capD: T.capD, w: T.w, offDV: T.offDV, mode: T.mode, occ: T.occ, drawn: T.drawn, shownD: T.shownD, tgtD: T.tgtD, repD: T.repD, offD: T.offD, v: T.v, vT: T.vT, alpha: T.alpha, appear: T.appear, age: T.age, gone: !!T.goneAt, pat: T.pat && T.pat.id }; },
     perf: () => ({ frameMs: perf.n ? perf.ms / perf.n : 0, tiles: OT.n, tileMs: OT.n ? OT.ms / OT.n : 0, cached: OT.cache.size }),
     resetPerf: () => { perf.ms = perf.n = 0; OT.ms = OT.n = 0; },
@@ -2481,7 +2517,7 @@ export function init(app) {
         else if (name.startsWith(q)) score = 0.78;
         else if (name.split(/[\s(/-]+/).some((w) => w.startsWith(q))) score = 0.62;
         else if (q.length >= 3 && name.includes(q)) score = 0.45;
-        if (score) out.push({ label: st.name, sub: `Bus stop · ${st.routes.join(", ")}`, kind: "stop", score, go: () => openStop(st.id, { fly: true }) });
+        if (score) out.push({ label: st.name, sub: `Bus stop · ${st.routes.join(", ")}`, kind: "stop", score, x: st.x, y: st.y, stop: st.id, go: () => openStop(st.id, { fly: true }) });
       }
     }
     return out.sort((a, b) => b.score - a.score).slice(0, 8);
@@ -2489,6 +2525,7 @@ export function init(app) {
 
   // ------------------------------------------------------------------------------------------------ go
   updateStatus(0);
+  app.on("clock", () => updateStatus());
   loadSnapshot();
   tick();
   setInterval(tick, 250);
@@ -2498,7 +2535,8 @@ function linkCss() {
   if (document.querySelector("link[data-buses-css]")) return;
   const l = document.createElement("link");
   l.rel = "stylesheet";
-  l.href = new URL("../../css/buses.css", import.meta.url).href;
+  // (with this module's ?v=, the release id main.js passes on: a new release never meets an old copy of the styles)
+  l.href = new URL("../../css/buses.css" + new URL(import.meta.url).search, import.meta.url).href;
   l.dataset.busesCss = "";
   document.head.appendChild(l);
 }

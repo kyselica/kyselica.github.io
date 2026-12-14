@@ -25,7 +25,7 @@
 // Switches: the snow things follow "Real sky & weather" (layer "sky", since the snow cover is part of it); the people
 // also need "People". ?snowday=1 forces it all (and the map's snow cover, unless ?snow= says otherwise).
 import { pointIn } from "../core/scene.js";
-import { SKIN, HAIR, localTime, curve, makeRecorder } from "./life.js";
+import { SKIN, HAIR, localTime, curve, makeRecorder, addFinder } from "./life.js";
 
 // ------------------------------------------------------------------------------------------------ tables
 const SIM_S = 1.6;      // scenes are simulated from this scale (CSS px per metre) up…
@@ -2088,6 +2088,7 @@ export function init(app) {
     if (p && (p.id === "people" || p.id === "sky")) { condAt = -1e9; tickAt = -1e9; if (!p.on && p.id === "people") for (const S of sites) S.scene = null; app.requestRender("snowday"); }
   });
   app.on("weather", () => { condAt = -1e9; });
+  app.on("clock", () => { condAt = -1e9; tickAt = -1e9; });   // a jump of the clock: the new hour's goings-on
   app.on("style", () => {
     condAt = -1e9;
     // under ?snowday=1 the snow stays on the map, whatever the weather says
@@ -2102,6 +2103,57 @@ export function init(app) {
     hit: (px, py) => (failed ? null : hit(px, py)),
     onClick: (S) => onClick(S),
   });
+
+  // ---------------------------------------------------------------- finding them (ui/seek.js: "A snowman", "A snowball fight"…)
+  // The same sites, build days and half-hour schedules as the simulation. The lawns round the middle of the view and
+  // round the Oval, and the water's edge round both, are searched here if they haven't been yet (a few ms each, once).
+  function searchAround(x, y) {
+    const until = performance.now() + 60;
+    for (const L of lawns) {
+      if (L.done || performance.now() > until) continue;
+      if (Math.hypot(L.cx - x, L.cy - y) < 650 + L.rad || Math.hypot(L.cx - ovalX, L.cy - ovalY) < 650 + L.rad) searchLawn(L);
+    }
+    if (!bankReady) bankSamples();
+    // the banks reach further: the sledding hills are down by the Olentangy, a walk west of the Oval
+    for (const [gx, gy] of [[x, y], [ovalX, ovalY]]) {
+      const ext = 1500, i0 = Math.floor((gx - ext) / BG), i1 = Math.floor((gx + ext) / BG), j0 = Math.floor((gy - ext) / BG), j1 = Math.floor((gy + ext) / BG);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const c = bankCells.get(bankKey(i, j));
+        if (!c || c.state === 2 || performance.now() > until) continue;
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const o = bankCells.get(bankKey(i + di, j + dj)); if (o && o.state === 0) evalBankCell(o); }
+        finalBankCell(c);
+      }
+    }
+  }
+  function findSnow(at, type) {
+    if (failed) return [];
+    readConditions(); condAt = performance.now();
+    if (!C.on) return [];
+    if ((type === FIGHT || type === SLED) && !C.people) return [];
+    searchAround(at.x, at.y);
+    const out = [];
+    for (const S of sites) {
+      if (S.type !== type) continue;
+      let what = "";
+      if (type === SNOWMAN || type === ANGEL) {
+        const b = builtOf(S);
+        if (!b) continue;
+        what = type === SNOWMAN ? `built ${whenText(b)}` : `made ${whenText(b)}`;
+      } else {
+        S.p = shareOf(S);
+        if (!S.scene && !wanted(S)) continue;
+      }
+      const where = S.name ? (type === SLED ? `down to ${S.name.replace(/^The /, "the ")}` : `on ${S.name.replace(/^The /, "the ")}`) : undefined;
+      out.push({ x: S.cx, y: S.cy, z: 0, key: `snow${type}:${S.seed}`, what, where, scale: type === SNOWMAN || type === ANGEL ? 12 : 9,
+        title: type === SNOWMAN ? "A snowman" : type === ANGEL ? "Snow angels" : type === FIGHT ? "A snowball fight" : "Sledding",
+        open: () => { manage(true); onClick(S); return true; } });
+    }
+    return out;
+  }
+  addFinder(app, { id: "snowmen", label: "A snowman", layers: ["sky"], rarity: 0.7, words: ["snowman", "snowmen", "snow man", "frosty"], find: (n) => findSnow(n, SNOWMAN) });
+  addFinder(app, { id: "snowballs", label: "A snowball fight", layers: ["sky", "people"], rarity: 0.8, words: ["snowball", "snowballs", "snowball fight", "snow fort"], find: (n) => findSnow(n, FIGHT) });
+  addFinder(app, { id: "sledding", label: "Sledding", layers: ["sky", "people"], rarity: 0.8, words: ["sled", "sleds", "sledding", "sledging", "toboggan"], find: (n) => findSnow(n, SLED) });
+  addFinder(app, { id: "angels", label: "Snow angels", layers: ["sky"], rarity: 0.6, words: ["snow angel", "snow angels", "angel", "angels"], find: (n) => findSnow(n, ANGEL) });
 
   app.snowday = {
     get things() { return whimsy.snowday; },

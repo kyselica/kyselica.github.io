@@ -26,7 +26,7 @@
 // on screen) and calls app.sound.cue("rustle") on gusts and jumps and ("crunch") on clicking a pile or its people.
 // Test switch: ?leaves=gusty (lots of falling, gusty leaves and piles whatever the season and the weather).
 import { pointIn } from "../core/scene.js";
-import { SKIN, HAIR, localTime, curve, makeRecorder } from "./life.js";
+import { SKIN, HAIR, localTime, curve, makeRecorder, addFinder } from "./life.js";
 
 // ------------------------------------------------------------------------------------------------ tables
 // the tiles' crown colours (render.js)
@@ -1638,6 +1638,9 @@ export function init(app) {
     } catch (e) { failed = true; console.error("leaves: stopped", e); }
   }, 700);
   app.on("rotate", () => { clusterCand.clear(); for (let i = 0; i < nGround; i++) gTest[i] = 0; for (const P of piles) { P.occR = -1; P.hidR = -1; } });
+  // a jump of the clock: the hour (rakers work by day) and the day (a new day's piles) are read again at once; the
+  // gusts keep their own real-time pace (simNow)
+  app.on("clock", () => { condAt = -1e9; });
   app.on("style", () => { condAt = -1e9; });
   app.on("weather", () => { condAt = -1e9; });
   app.on("layers", (p) => { if (p && (p.id === "sky" || p.id === "people")) { condAt = -1e9; app.requestRender("leaves"); } });
@@ -1653,6 +1656,33 @@ export function init(app) {
     id: "leaves", z: 38,
     fps: () => (C.on && app.layerEnabled("sky") ? airWant : 0),
     draw: (ctx) => { if (failed || !app.layerEnabled("sky")) { airWant = 0; airVisible = 0; publish(); return; } drawAir(ctx); publish(); },
+  });
+
+  // ---------------------------------------------------------------- finding them (ui/seek.js: "A leaf pile")
+  // The day's piles, cell by cell from the same hashes as the drawing, round the middle of the view and round the Oval;
+  // what is going on at each from the same five-minute slots (a kid about to jump in, someone raking).
+  const [ovX, ovY] = geo.toXY(39.9995, -83.0148);
+  addFinder(app, {
+    id: "leafpiles", label: "A leaf pile", layers: ["sky"], rarity: 0.6,
+    words: ["leaf", "leaf pile", "leaf piles", "leaves", "pile of leaves", "raking", "rake", "raking leaves"],
+    find(near) {
+      if (failed) return [];
+      readConditions();
+      if (!C.on || !C.late) return [];
+      const T = simNow(), L = slotLen(), out = [], R = 360;
+      for (const [fx, fy] of [[near.x, near.y], [ovX, ovY]]) {
+        const i0 = Math.max(0, Math.floor((fx - R - world.x0) / PILE_CELL)), i1 = Math.floor((fx + R - world.x0) / PILE_CELL);
+        const j0 = Math.max(0, Math.floor((fy - R - world.y0) / PILE_CELL)), j1 = Math.floor((fy + R - world.y0) / PILE_CELL);
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+          const P = cellPile(i, j);
+          if (!P || out.some((o) => o.P === P)) continue;
+          const k = Math.floor((T + hash01(P.seed, 77) * L) / L), act = C.night < 0.35 && C.people ? actOf(P, k) : 0;
+          out.push({ P, x: P.x, y: P.y, z: 0, key: `pile${P.key}`, title: "A leaf pile", what: act === JUMP ? "with a kid about to jump in" : act & RAKE ? "being raked up" : "",
+            scale: 12, weight: act ? 2 : 1, open: () => { onClick({ kind: "pile", P }); return true; } });
+        }
+      }
+      return out;
+    },
   });
 
 }

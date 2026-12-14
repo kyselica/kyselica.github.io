@@ -16,6 +16,8 @@ const PREFETCH_TIER = 3;          // requests of this tier and up (the ring roun
 const PREFETCH_WORKERS = 1;       // at most this many workers draw them at once, so a still map never loads every core
 
 const NO_OPTS = {};
+// style keys only the lights layer is drawn with (calendar.js: finals week): changing one redraws the lights tiles only
+const LIGHTS_ONLY = new Set(["finals"]);
 const NZ = ZMAX - ZMIN + 1;
 // index of (layer, r, z) in Tiles.levelN, the count of cached tiles per level: stand-in searches skip empty levels
 const lvl = (layer, r, z) => ((layer === "base" ? 0 : 1) * 4 + r) * NZ + (z - ZMIN);
@@ -36,7 +38,8 @@ export class Tiles {
     this.idle = [];
     this.want = new Map();       // key → { spec, pri }
     this.style = {};
-    this.ver = 0;
+    this.ver = 0;                // the base layer's style version…
+    this.lver = 0;               // …and the lights layer's (bumped by every change, and alone by LIGHTS_ONLY keys)
     this.frame = 0;
     this.max = mobile ? 70 : 160;   // 512² bitmaps are 1 MB each; the cache grows past this only for what is on screen
     this.touched = 0;            // tiles drawn this frame (shown or standing in), and in the last whole frame
@@ -215,10 +218,15 @@ export class Tiles {
   setStyle(patch) {
     const next = { ...this.style, ...patch };
     if (JSON.stringify(next) === JSON.stringify(this.style)) return false;
+    const base = Object.keys(next).some((k) => !LIGHTS_ONLY.has(k) && JSON.stringify(next[k]) !== JSON.stringify(this.style[k]));
     this.style = next;
-    this.ver++;
+    if (base) this.ver++;
+    this.lver++;
     return true;
   }
+
+  /** the style version layer's tiles must have to be current */
+  verOf(layer) { return layer === "base" ? this.ver : this.lver; }
 
   levelFor(view) {
     const need = view.s * view.dpr;
@@ -271,7 +279,7 @@ export class Tiles {
     const c = this.comp[layer] || (this.comp[layer] = { c: null, g: null, X: NaN, Y: NaN, s: NaN, rot: -1, W: 0, H: 0, ver: -1, gen: -1, missing: 0, used: 0 });
     c.used = this.frame;
     const gen = this.gens[layer] || 0;
-    if (!c.c || c.X !== view.X || c.Y !== view.Y || c.s !== view.s || c.rot !== view.rot || c.W !== W || c.H !== H || c.ver !== this.ver || c.gen !== gen) {
+    if (!c.c || c.X !== view.X || c.Y !== view.Y || c.s !== view.s || c.rot !== view.rot || c.W !== W || c.H !== H || c.ver !== this.verOf(layer) || c.gen !== gen) {
       if (!c.c) c.c = document.createElement("canvas");
       if (c.c.width !== W || c.c.height !== H) { c.c.width = W; c.c.height = H; c.g = null; }
       if (!c.g) c.g = c.c.getContext("2d");
@@ -281,7 +289,7 @@ export class Tiles {
       c.missList.length = 0;
       c.missing = this.drawTiles(c.g, view, layer, COMPOSE_OPTS);
       this._missList = null;
-      c.X = view.X; c.Y = view.Y; c.s = view.s; c.rot = view.rot; c.W = W; c.H = H; c.ver = this.ver; c.gen = gen;
+      c.X = view.X; c.Y = view.Y; c.s = view.s; c.rot = view.rot; c.W = W; c.H = H; c.ver = this.verOf(layer); c.gen = gen;
       // only the part tiles cover is copied back (a composite op costs per pixel, transparent ones too)
       const B = this.box;
       c.x0 = Math.max(0, B[0]); c.y0 = Math.max(0, B[1]); c.x1 = Math.min(W, B[2]); c.y1 = Math.min(H, B[3]);
@@ -293,7 +301,7 @@ export class Tiles {
       const L = c.missList;
       for (let i = 0; i < L.length; i += 6) {
         const e = this.cache.get(this.key(layer, c.rot, L[i], L[i + 1], L[i + 2]));
-        if (!e || e.ver !== this.ver) this.request(layer, c.rot, L[i], L[i + 1], L[i + 2], L[i + 3], L[i + 4], L[i + 5], 0);
+        if (!e || e.ver !== this.verOf(layer)) this.request(layer, c.rot, L[i], L[i + 1], L[i + 2], L[i + 3], L[i + 4], L[i + 5], 0);
       }
       this.pump();
     }
@@ -347,7 +355,7 @@ export class Tiles {
       if (e) {
         e.used = this.frame; this.touched++;
         ctx.drawImage(e.bmp, dx0, dy0, dx1 - dx0, dy1 - dy0);
-        if (e.ver !== this.ver) this.request(layer, r, z, tx, ty, cx, cy, k, 1);
+        if (e.ver !== this.verOf(layer)) this.request(layer, r, z, tx, ty, cx, cy, k, 1);
         continue;
       }
       missing++;
@@ -414,7 +422,7 @@ export class Tiles {
 
   request(layer, r, z, tx, ty, cx, cy, k, tier) {
     const key = this.key(layer, r, z, tx, ty);
-    if (this.inflight.get(key) === this.ver) return;
+    if (this.inflight.get(key) === this.verOf(layer)) return;
     const f = this.failed.get(key);
     if (f && f.until > performance.now()) return;   // it failed a moment ago: wait before trying again
     const mx = ((tx + 0.5) * TS) / k, my = ((ty + 0.5) * TS) / k;
@@ -439,9 +447,10 @@ export class Tiles {
       }
       this.want.delete(bk);
       const w = this.idle.pop();
-      this.inflight.set(bk, this.ver);
-      w.job = { key: bk, ver: this.ver, t: performance.now(), pre };
-      w.postMessage({ type: "tile", id: bk + "@" + this.ver, ...best.spec, style: this.style });
+      const ver = this.verOf(best.spec.layer);
+      this.inflight.set(bk, ver);
+      w.job = { key: bk, ver, t: performance.now(), pre };
+      w.postMessage({ type: "tile", id: bk + "@" + ver, ...best.spec, style: this.style });
       this.watch();
     }
   }
@@ -469,7 +478,7 @@ export class Tiles {
       }
       const old = this.cache.get(bk);
       if (!old) this.countLevel(bk, 1);
-      this.cache.set(bk, { bmp: c, ver: this.ver, used: this.frame });
+      this.cache.set(bk, { bmp: c, ver: this.verOf(best.spec.layer), used: this.frame });
       this.failed.delete(bk);
       if (old && old.bmp.close) old.bmp.close();
       this.stats.rendered++; this.stats.ms += performance.now() - t0;
@@ -513,7 +522,7 @@ export class Tiles {
     }
     for (const layer of layers) for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
       const e = this.cache.get(this.key(layer, view.rot, z, tx, ty));
-      if (!e || e.ver !== this.ver) return false;
+      if (!e || e.ver !== this.verOf(layer)) return false;
     }
     return true;
   }

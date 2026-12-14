@@ -4,6 +4,12 @@
 //
 // The shell is static markup in index.html (so the bar paints before the 8 MB of campus data arrive); this module wires it.
 
+// What a query means beyond a name (find.js), and the building codes on class schedules: loaded with this module's own
+// ?v= (main.js passes the release id on), so a new release never meets an old copy of them.
+const V = new URL(import.meta.url).search;
+const { canon, parseAddress, parseAddressQuery, addressMatch, splitRoom, roomLabel, CATEGORIES, categoryOf, categoryOfKind } = await import(`./find.js${V}`);
+const { BUILDING_CODES } = await import(`./building-codes.js${V}`).catch((e) => { console.warn("[ui] building codes", e); return { BUILDING_CODES: [] }; });
+
 const STORE = "smallosu.";
 const OVAL = { lat: 39.9995, lon: -83.0148 };
 const WALK_M_PER_MIN = 80;            // a relaxed walking pace, straight line
@@ -28,6 +34,14 @@ const ALIASES = {
   "high st": "North High Street", "lane ave": "West Lane Avenue",
   "library": "William Oxley Thompson Memorial Library", "hospital": "University Hospital",
   "arena": "Schottenstein Center & Value City Arena", "gym": "Recreation & Physical Activity Center", "rec center": "Recreation & Physical Activity Center",
+  // the university's own short names for its buildings (its building index's "also known as" and short names)
+  "sel": "18th Avenue Library", "science and engineering library": "18th Avenue Library", "paes": "Physical Activity and Education Services",
+  "cbec": "Chemical & Biomolecular Engineering Building", "brt": "Biomedical Research Tower", "arc": "Adventure Recreation Center",
+  "moritz college of law": "Drinko Hall", "law school": "Drinko Hall", "college of dentistry": "Postle Hall", "dental school": "Postle Hall",
+  "fisher college of business": "Fisher Hall", "health sciences library": "Prior Health Sciences Library",
+  // what students call the dining halls (the places are named "Traditions at …")
+  "scott dining": "Traditions at Scott", "kennedy dining": "Traditions at Kennedy", "morrill dining": "Traditions at Morrill",
+  "scott traditions": "Traditions at Scott", "kennedy traditions": "Traditions at Kennedy", "morrill traditions": "Traditions at Morrill",
 };
 const TRY = ["Ohio Stadium", "Thompson Library", "The Oval", "Mirror Lake", "High Street", "Ohio Union"];
 
@@ -167,6 +181,7 @@ export function init(app) {
   const fromKeyboard = () => performance.now() - keyAt < 1000;
   const canFocus = (el) => !!el && el.isConnected && !el.closest(".closing, [hidden]") && el.getClientRects().length > 0;
   function handBackFocus(h) {
+    if (h._origin === "map" && !topCard()) { if (document.activeElement && document.activeElement !== body) document.activeElement.blur(); return; }
     if (canFocus(h._origin)) { focusQuietly(h._origin); return; }
     const t = topCard();
     if (t) { t.titleEl.focus({ preventScroll: true }); return; }
@@ -199,7 +214,7 @@ export function init(app) {
       `<button class="card-x" type="button" aria-label="Close">${icon("close")}</button></header><div class="card-body"></div>`;
     const titleEl = el.querySelector(".card-title"), subEl = el.querySelector(".card-sub"), chipEl = el.querySelector(".card-chip");
     const bodyEl = el.querySelector(".card-body");
-    const st = { title: null, subtitle: null, color: null, body: null, anchor: null, onClose: null };
+    const st = { title: null, subtitle: null, color: null, body: null, anchor: null, onClose: null, place: null };
 
     const setBody = (b) => {
       if (b == null || b === "") { if (st.body !== "") { bodyEl.replaceChildren(); st.body = ""; } return; }
@@ -228,12 +243,14 @@ export function init(app) {
       if (full || "body" in o) setBody(o.body);
       if (full || "anchor" in o) st.anchor = o.anchor || null;
       if (full || "onClose" in o) st.onClose = typeof o.onClose === "function" ? o.onClose : null;
+      if (full || "place" in o) st.place = o.place && typeof o.place === "object" ? o.place : null;
     };
 
     const headEl = el.querySelector(".card-head");
     const h = {
       id, el, titleEl,
       get anchor() { return st.anchor; },
+      get place() { return st.place; },
       get open() { return cards.get(id) === h; },
       update(next) {
         if (!h.open || next == null) return h;
@@ -253,6 +270,7 @@ export function init(app) {
       cardsEl.prepend(el);
       cardsMoved();
       revealAnchor(h);
+      app.emit("card-top", h.id);
     });
     el.addEventListener("animationend", cardsMoved);
     if (cardSizes) cardSizes.observe(el);
@@ -266,6 +284,9 @@ export function init(app) {
     let h = cards.get(id);
     const fresh = !h;
     if (fresh) { h = makeCard(id); cards.set(id, h); }
+    // the place the card is about: given, or the one its body's actions were made for just now (placeActions(place, id))
+    if (!("place" in opts) && actsFor && actsFor.id === id) opts = { ...opts, place: actsFor.place };
+    actsFor = null;
     h._apply(opts, true);
     // newest first: the top of the stack on desktop, the visible sheet on phones (moving a node doesn't repaint its content)
     if (cardsEl.firstChild !== h.el) cardsEl.prepend(h.el);
@@ -276,7 +297,8 @@ export function init(app) {
     if (fromKeyboard()) {
       const was = document.activeElement;
       // reopening a card from inside itself (a bus picked on a stop's card) keeps where the reader first came from
-      h._origin = focusOrigin || (was && was !== body && !h.el.contains(was) ? was : h._origin);
+      // (a card opened by a map key, D or S, with nothing focused hands the keyboard back to the map: "map")
+      h._origin = focusOrigin || (was && was !== body && !h.el.contains(was) ? was : (!was || was === body) && fresh ? "map" : h._origin);
       h.titleEl.focus({ preventScroll: true });
     }
     app.emit("card-open", id);
@@ -301,6 +323,7 @@ export function init(app) {
       setTimeout(() => el.remove(), 240);
     }
     if (hadFocus && fromKeyboard()) handBackFocus(h);
+    if (pin && pin.card === h.id) pin = null;          // a card's pin goes with it
     cardsDirty = true;
     try { if (h._st.onClose) h._st.onClose(); } catch (e) { console.error("[ui] card onClose", e); }
     app.emit("card-close", h.id);
@@ -313,7 +336,8 @@ export function init(app) {
   /** If the thing a card is about sits under the card (or under the sheet on a phone), slide the map so it shows. */
   function revealAnchor(h) {
     const a = anchorOf(h);
-    if (!a || view.anim) return;    // a fly-to is already heading somewhere sensible
+    if (!a) return;
+    if (view.anim) { aimFlight(h, a); return; }    // a fly-to (a search result) is already on its way there
     requestAnimationFrame(() => {
       if (!h.open || view.anim) return;
       const r = h.el.getBoundingClientRect();
@@ -334,6 +358,40 @@ export function init(app) {
       if (Math.abs(dx) + Math.abs(dy) < 2) return;
       const [gx, gy] = view.screenToGround(view.w / 2 + dx, view.h / 2 + dy);
       view.flyTo({ x: gx, y: gy }, { s: view.s, duration: 650 });
+    });
+  }
+
+  /**
+   * A fly-to is under way as a card opens (a search result chosen, a building picked by its name): if the flight ends with
+   * the card's thing on screen but under the card — the left column on a wide screen, all of a landscape phone's middle;
+   * the sheet on a phone — move the flight's end so the thing lands beside the card, or above the sheet. The flight is a
+   * frame old, so the change of course doesn't show.
+   */
+  function aimFlight(h, a) {
+    const anim = view.anim;
+    requestAnimationFrame(() => {
+      if (!h.open || view.anim !== anim || !anim || !anim.to) return;
+      const to = anim.to, [X, Y] = geo.proj(a.x, a.y, a.z || 0, view.rot);
+      const px = (X - to.X) * to.s + view.w / 2, py = (Y - to.Y) * to.s + view.h / 2;
+      if (px < 0 || px > view.w || py < 0 || py > view.h) return;      // heading somewhere else
+      let tx = px, ty = py;
+      const top = $("bar") ? $("bar").getBoundingClientRect().bottom + 12 : 60;
+      if (isPhone()) {
+        const bottom = window.innerHeight - h.el.offsetHeight - 18;
+        // the pin stands ~30 px above its point: keep it clear of the bar, and the point clear of the sheet
+        if (py < top + 34 || py > bottom - 12) ty = top + 34 + Math.max(0, bottom - top - 46) * 0.5;
+      } else {
+        const r = h.el.getBoundingClientRect(), right = view.w - 56;      // the map buttons down the right edge
+        const covered = px > r.left - 30 && px < r.right + 30 && py > r.top - 40 && py < r.bottom + 30;
+        if (covered) {
+          if (right - r.right >= 150) tx = r.right + (right - r.right) * 0.5;
+          else { tx = view.w / 2; ty = Math.min(view.h - 30, r.bottom + (view.h - r.bottom) * 0.5); }   // too narrow beside it: below
+        }
+        ty = clamp(ty, top + 34, view.h - 24);
+      }
+      if (Math.abs(tx - px) + Math.abs(ty - py) < 2) return;
+      to.X += (px - tx) / to.s;
+      to.Y += (py - ty) / to.s;
     });
   }
 
@@ -386,6 +444,10 @@ export function init(app) {
     const t = document.createElement("div");
     t.className = "toast";
     t.textContent = String(text ?? "");
+    // on a phone the toasts sit under the bar, where a panel drops down: with one open, just below it instead (a
+    // panel's height always leaves room there)
+    const pan = phoneMQ.matches ? [...document.querySelectorAll(".panel:not([hidden])")].pop() : null;
+    toastsEl.style.top = pan ? `${Math.round(pan.getBoundingClientRect().bottom) + 8}px` : "";
     toastsEl.append(t);
     while (toastsEl.children.length > 3) toastsEl.firstElementChild.remove();
     setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 280); }, Math.max(800, +ms || 2200));
@@ -393,8 +455,11 @@ export function init(app) {
 
   // ============================================================================================== status line
   // a live score is the most time-sensitive part: next to the clock, so it is the last to be squeezed
-  const STATUS_ORDER = ["clock", "game", "weather", "buses"];
+  const STATUS_ORDER = ["clock", "preview", "game", "weather", "buses"];
   const statusParts = new Map();         // key → span
+  // the other parts keep the place they first had: one that goes and comes back (finals week, after the clock went
+  // to October and back) returns to it instead of the end of the line
+  const statusRank = new Map();          // key → rank, for every part ever shown
   let statusSeq = 0;
   function status(key, html) {
     key = String(key);
@@ -404,7 +469,9 @@ export function init(app) {
       sp = document.createElement("span");
       sp.className = `st st-${key.replace(/[^a-z0-9_-]/gi, "")}`;
       const i = STATUS_ORDER.indexOf(key);
-      sp._rank = i >= 0 ? i : 100 + ++statusSeq;
+      if (!statusRank.has(key)) statusRank.set(key, i >= 0 ? i : 100 + ++statusSeq);
+      sp._rank = statusRank.get(key);
+      if (i < 0) sp.classList.add("st-extra");   // (events, and any other part: the first to give way)
       const next = [...statusEl.children].find((c) => c._rank > sp._rank);
       statusEl.insertBefore(sp, next || null);
       statusParts.set(key, sp);
@@ -412,9 +479,15 @@ export function init(app) {
     html = String(html);
     if (sp._html !== html) { sp.innerHTML = html; sp._html = html; fitStatus(); }
   }
-  // When the parts don't all fit (a narrow window; buses, events and a live score at once), the line first drops its
-  // longer words and narrows its gaps, then the events part gives way (fading at its end, down to its flag), then it
-  // goes and the buses and the weather fade at their ends, rather than the line being cut off mid-word. Measured once after a change (a layout read).
+  // When the parts don't all fit (a phone; buses, events and a live score at once), the line gives up whole words and
+  // whole parts, least wanted first, and never cuts one mid-word: first the credits beside it go to their short form
+  // (.map-footer.cr-compact; they only share the row on a wide page); then narrower gaps and the .long words; the extra parts'
+  // .more words ("6 events today" → "6 events"), then the extra parts themselves (events: still in the layers panel and
+  // the search); then the other parts' .more words ("52°F · Sunny" → "52°F", "21 buses running" → "21 buses"), then the
+  // weather. The clock and the live state (a game, the buses) stay. If even that is too long (a game on a 320 px phone)
+  // the line scrolls sideways: faded on the side that has more, panned by touch, and focusable, so the arrow keys move
+  // it. Measured once after a change (a few layout reads).
+  const FIT = ["tight", "short-extra", "no-extra", "short", "no-weather"];
   let fitQueued = false;
   function fitStatus() {
     if (fitQueued) return;
@@ -422,38 +495,91 @@ export function init(app) {
     requestAnimationFrame(() => {
       fitQueued = false;
       const over = () => statusEl.scrollWidth > statusEl.clientWidth + 1;
-      statusEl.classList.remove("tight", "tighter", "tightest");
-      if (!statusEl.firstChild || !over()) return;
-      statusEl.classList.add("tight");
-      if (!over()) return;
-      statusEl.classList.add("tighter");
-      if (over()) statusEl.classList.add("tightest");
+      const foot = statusEl.parentElement;
+      statusEl.classList.remove(...FIT, "scroll");
+      foot.classList.remove("cr-compact");
+      statusEl.scrollLeft = 0;
+      // on a wide page the credits share the row: their short form (the phone's) makes room before any word goes
+      if (statusEl.firstChild && over()) foot.classList.add("cr-compact");
+      let i = 0;
+      while (statusEl.firstChild && i < FIT.length && over()) statusEl.classList.add(FIT[i++]);
+      const scroll = !!statusEl.firstChild && over();
+      statusEl.classList.toggle("scroll", scroll);
+      // (focusable while it scrolls, so it needs a role and a name for what a screen reader says on arriving there)
+      if (scroll) { statusEl.tabIndex = 0; statusEl.setAttribute("role", "group"); statusEl.setAttribute("aria-label", "Status line, scrolls sideways with the arrow keys"); }
+      else { statusEl.removeAttribute("tabindex"); statusEl.removeAttribute("role"); statusEl.removeAttribute("aria-label"); }
+      statusEdges();
     });
   }
+  function statusEdges() {
+    const on = statusEl.classList.contains("scroll"), x = statusEl.scrollLeft;
+    statusEl.classList.toggle("more-left", on && x > 1);
+    statusEl.classList.toggle("more-right", on && x + statusEl.clientWidth < statusEl.scrollWidth - 1);
+  }
+  statusEl.addEventListener("scroll", statusEdges, { passive: true });
+  // while it scrolls, ← → (Home, End) move the line itself, not the map under it (view.js skips a handled key)
+  statusEl.addEventListener("keydown", (e) => {
+    if (!statusEl.classList.contains("scroll") || e.metaKey || e.ctrlKey || e.altKey) return;
+    const x = statusEl.scrollLeft, k = e.key;
+    const to = k === "ArrowRight" ? x + 80 : k === "ArrowLeft" ? x - 80 : k === "End" ? statusEl.scrollWidth : k === "Home" ? 0 : null;
+    if (to == null) return;
+    e.preventDefault();
+    statusEl.scrollTo({ left: to, behavior: reducedMotion() ? "auto" : "smooth" });
+  });
+  if (document.fonts) document.fonts.ready.then(fitStatus);   // the line's own font arriving changes its width
 
   // the clock, in Columbus whatever the reader's time zone
   const clockFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short", hour: "numeric", minute: "2-digit" });
-  const simulated = app.params.has("time") || app.params.has("speed");
-  let clockText = "";
+  const clockDate = new Intl.DateTimeFormat("en-US", { timeZone: TZ, month: "short", day: "numeric" });
+  // (app.setClock moves it at runtime: "clock"; app.ui.clockButton(fn) makes it a button, ui/clock.js's way in)
+  let simulated = app.clock ? app.clock.simulated : app.params.has("time") || app.params.has("speed");
+  let clockText = "", clockAction = null, clockEl = null, clockTimer = 0, clockEvery = 0;
   const tickClock = () => {
     let wd = "", hr = "", mi = "", dp = "";
     for (const p of clockFmt.formatToParts(app.now())) {
       if (p.type === "weekday") wd = p.value; else if (p.type === "hour") hr = p.value;
       else if (p.type === "minute") mi = p.value; else if (p.type === "dayPeriod") dp = p.value.toLowerCase();
     }
+    // a preview on another date names it ("Oct 14"), not a weekday that reads like this week's
+    if (simulated) { const d = clockDate.format(app.now()); if (d !== clockDate.format(Date.now())) wd = d; }
     const html = `<span class="day">${wd}</span> ${hr}:${mi} ${dp}`;
-    if (html === clockText) return;
+    if (html === clockText && clockEl && clockEl.isConnected) return;
     clockText = html;
-    status("clock", html);
-    const sp = statusParts.get("clock");
-    if (sp && !sp._init) {
-      sp._init = true;
-      sp.classList.toggle("sim", simulated);
-      sp.title = simulated ? "Simulated time in Columbus" : "Time in Columbus";
+    // the part is made once (a button keeps its focus, and a press isn't lost to a re-render mid-click); its text changes
+    if (!clockEl || !clockEl.isConnected) {
+      status("clock", clockAction ? `<button type="button" class="st-clock-btn" aria-haspopup="dialog" aria-expanded="false"></button>` : `<span class="st-clock-t"></span>`);
+      clockEl = statusParts.get("clock").firstElementChild;
     }
+    clockEl.innerHTML = html;
+    fitStatus();
+    const sp = statusParts.get("clock");
+    sp.classList.toggle("sim", simulated);
+    const what = simulated ? "Simulated time in Columbus" : "Time in Columbus";
+    sp.title = clockAction ? `${what}. Change the time and the sky` : what;
+    if (clockAction) clockEl.setAttribute("aria-label", `${what}: ${wd} ${hr}:${mi} ${dp}. Change the time and the sky`);
   };
+  function armClock() {
+    const sp = app.clock ? app.clock.speed : +app.params.get("speed");
+    const ms = simulated && sp > 30 ? 250 : 1000;
+    if (ms === clockEvery) return;
+    clockEvery = ms;
+    clearInterval(clockTimer);
+    clockTimer = setInterval(tickClock, ms);
+  }
   tickClock();
-  setInterval(tickClock, simulated && +app.params.get("speed") > 30 ? 250 : 1000);
+  armClock();
+  app.on("clock", (c) => { simulated = !!c.simulated; clockText = ""; tickClock(); armClock(); });
+  /** make the status clock a button that calls fn(buttonElement) when pressed (ui/clock.js) → the button */
+  function clockButton(fn) {
+    clockAction = typeof fn === "function" ? fn : null;
+    if (clockEl) { clockEl = null; clockText = ""; status("clock", ""); }
+    tickClock();
+    return clockEl;
+  }
+  statusEl.addEventListener("click", (e) => {
+    const b = clockAction && e.target.closest && e.target.closest(".st-clock-btn");
+    if (b) clockAction(b, e);
+  });
 
   // ============================================================================================== layers panel
   const toggles = new Map();             // id → { row, input, countEl, labelEl }
@@ -601,6 +727,7 @@ export function init(app) {
     p.btn.setAttribute("aria-expanded", "true");
     placePanel(p.panel, p.btn);
     openPanelName = name;
+    chromeSoon();
     if (viaKeyboard) { const f = p.panel.querySelector("button, input, a[href]"); if (f) f.focus(); }
   }
   function closePanel(returnFocus = false) {
@@ -609,11 +736,18 @@ export function init(app) {
     openPanelName = null;
     p.panel.hidden = true;
     p.btn.setAttribute("aria-expanded", "false");
+    chromeSoon();
     if (returnFocus) p.btn.focus();
   }
   for (const [name, p] of Object.entries(panels)) {
     if (!p.btn) continue;
     // e.detail is 0 for a keyboard "click": then focus moves into the panel
+    p.btn.addEventListener("click", (e) => (openPanelName === name ? closePanel() : openPanel(name, e.detail === 0)));
+  }
+  /** another module's panel under a bar button (share.js): opens, closes, places and hands focus back like these */
+  function addPanel(name, p) {
+    if (!p || !p.btn || !p.panel || panels[name]) return;
+    panels[name] = p;
     p.btn.addEventListener("click", (e) => (openPanelName === name ? closePanel() : openPanel(name, e.detail === 0)));
   }
 
@@ -637,7 +771,7 @@ export function init(app) {
     for (const it of all) {
       const k = String(it.key || `${it.label}|${it.kind || ""}`).toLowerCase();
       const kept = seen.get(k);
-      if (kept) { if (!Number.isFinite(kept.x) && Number.isFinite(it.x)) { kept.x = it.x; kept.y = it.y; } continue; }
+      if (kept) { if (!Number.isFinite(kept.x) && Number.isFinite(it.x)) { kept.x = it.x; kept.y = it.y; } if (kept.bi == null && it.bi != null) kept.bi = it.bi; continue; }
       const copy = { ...it };
       seen.set(k, copy);
       out.push(copy);
@@ -654,7 +788,7 @@ export function init(app) {
   function tellApart(list) {
     const groups = new Map();
     for (const it of list) {
-      if (!Number.isFinite(it.x) || !Number.isFinite(it.y)) continue;
+      if (!Number.isFinite(it.x) || !Number.isFinite(it.y) || Number.isFinite(it.walk)) continue;
       const k = String(it.label).toLowerCase();
       (groups.get(k) || groups.set(k, []).get(k)).push(it);
     }
@@ -706,7 +840,7 @@ export function init(app) {
     return name;
   }
 
-  const KIND_ICON = { building: "building", landmark: "building", street: "street", road: "street", place: "place", poi: "place", park: "park", area: "park", stop: "stop", route: "bus", bus: "bus", vehicle: "bus", weather: "sun", sky: "sun", plane: "plane", aircraft: "plane", heli: "plane", event: "flag", game: "flag" };
+  const KIND_ICON = { building: "building", landmark: "building", street: "street", road: "street", place: "place", poi: "place", park: "park", area: "park", stop: "stop", route: "bus", bus: "bus", vehicle: "bus", weather: "sun", sky: "sun", clock: "sun", moment: "sun", plane: "plane", aircraft: "plane", heli: "plane", event: "flag", game: "flag", life: "paw" };
   function highlight(label, raw) {
     const L = String(label), i = raw ? L.toLowerCase().indexOf(raw.toLowerCase()) : -1;
     if (i < 0) return esc(L);
@@ -714,6 +848,9 @@ export function init(app) {
   }
   // the hint and the "Try" chips sit beside the listbox, not in it: a listbox may hold only options
   const setHint = (html) => { if (hintEl) hintEl.innerHTML = html; };
+  // other modules' rows under an empty box (ui/seek.js: what is out on the map now): buttons carrying data-row and data-act
+  const searchRows = [];
+  const rowsHtml = () => searchRows.map((r) => { try { return r.html() || ""; } catch (e) { console.warn("[ui] search row", e); return ""; } }).join("");
   function renderResults() {
     if (!resultsEl) return;
     const raw = qEl.value.trim();
@@ -722,19 +859,26 @@ export function init(app) {
     if (!raw) {
       results = [];
       resultsEl.replaceChildren();
-      setHint(`<p class="res-hint">Buildings, streets, places, bus stops and routes. Try:</p>` +
-        `<div class="res-try">${TRY.map((t) => `<button type="button" class="chip-btn" data-try="${esc(t)}">${esc(t)}</button>`).join("")}</div>`);
+      if (picker) { setHint(`<p class="res-hint">${esc(picker.prompt)}</p>`); return; }
+      setHint(`<p class="res-hint">Near the middle of the map</p>` +
+        `<div class="res-try res-cats">${CATEGORIES.map((c) => `<button type="button" class="chip-btn chip-cat" data-try="${esc(c.chip)}">${esc(c.chip)}</button>`).join("")}</div>` +
+        `<p class="res-hint">Buildings, addresses, class rooms (DL 0113), streets, bus stops and routes. Try:</p>` +
+        `<div class="res-try">${TRY.map((t) => `<button type="button" class="chip-btn" data-try="${esc(t)}">${esc(t)}</button>`).join("")}</div>` + rowsHtml());
       return;
     }
-    results = search(raw).slice(0, 9);
+    // picking a place (app.ui.pick): only results that have one on the map
+    results = search(raw).filter((r) => !picker || (Number.isFinite(r.x) && Number.isFinite(r.y))).slice(0, 9);
     if (!results.length) { resultsEl.replaceChildren(); setHint(`<p class="res-hint" role="status">Nothing on the map matches “${esc(raw)}”.</p>`); return; }
-    setHint("");
+    // a need: say what was understood, and that the list runs nearest first
+    const cat = lastCategory && categoryOf(raw) === lastCategory.c ? lastCategory : null;
+    setHint(cat ? `<p class="res-hint res-cat-hint" role="status">${esc(cat.c.title)}, nearest first · ${fmtInt(cat.n)} on the map</p>` : "");
     resultsEl.innerHTML = results.map((r, i) => {
       const kind = String(r.kind || "place"), c = safeColor(r.color);
       const tint = c ? ` tinted" style="--c:${c};--fg:${textOn(c)}` : "";
+      const walk = Number.isFinite(r.walk) ? Math.max(1, Math.round(r.walk)) : 0;
       return `<li class="res" role="option" id="res-${i}" data-i="${i}" aria-selected="false"><span class="res-ico${tint}">${icon(KIND_ICON[kind] || "place")}</span>` +
         `<span class="res-text"><span class="res-label">${highlight(r.label, raw)}</span>${r.sub ? `<span class="res-sub">${esc(r.sub)}</span>` : ""}</span>` +
-        `<span class="res-kind">${esc(kind)}</span></li>`;
+        (walk ? `<span class="res-walk">${icon("walk")}${walk} min</span>` : `<span class="res-kind">${esc(kind)}</span>`) + `</li>`;
     }).join("");
     setActive(0);
   }
@@ -753,7 +897,8 @@ export function init(app) {
     // a card this opens from the keyboard hands focus back here when it closes (on phones the field itself goes away)
     focusOrigin = isPhone() ? $("btn-search") : qEl;
     closeSearch(true);
-    try { r.go(); } catch (e) { console.warn("[ui] search result", e); }
+    if (picker && Number.isFinite(r.x)) pickPlace(resultPlace(r));
+    else try { r.go(); } catch (e) { console.warn("[ui] search result", e); }
     focusOrigin = null;
   }
   function openSearch() {
@@ -812,6 +957,8 @@ export function init(app) {
     searchPanel.addEventListener("click", (e) => {
       const tr = e.target.closest("[data-try]");
       if (tr) { qEl.value = tr.dataset.try; renderResults(); qEl.focus(); return; }
+      const ac = e.target.closest("[data-act]"), row = ac && searchRows.find((r) => r.id === ac.dataset.row);
+      if (row) { closeSearch(true); try { row.act(ac.dataset.act); } catch (err) { console.warn("[ui] search row", err); } return; }
       const li = e.target.closest(".res");
       if (li) choose(+li.dataset.i);
     });
@@ -829,6 +976,11 @@ export function init(app) {
   // ---------------------------------------------------------------- the UI's own search index: buildings, streets, places
   let index = null;
   const named = [];                      // named buildings (hidden ones too: their footprints name the parts drawn inside)
+  const entryOf = new Map();             // building index → its entry in the index
+  const codeOf = new Map();              // building code (lower case) → its entry
+  const catOnly = [];                    // places only a category finds (unnamed parking garages)
+  /** a building's category id (find.js CATEGORIES), from its amenity or, for a parking garage, its kind */
+  const buildingCat = (b) => (b.k === "parking" || b.am === "parking" ? "parking" : categoryOfKind(b.am, true)?.id || null);
   function buildIndex() {
     index = [];
     const B = data.buildings || [];
@@ -861,21 +1013,14 @@ export function init(app) {
         const big = Math.min(8, Math.log10(1 + e.area) * 1.8);
         const campusy = /university|college|dormitory|stadium|sports|hospital|library|civic|public|museum|theatre/.test(`${b.k} ${b.am || ""}`) ? 4 : 0;
         const central = Math.max(0, 4 - Math.hypot(e.cx - oval[0], e.cy - oval[1]) / 400);
-        index.push({
-          label: b.n, n: norm(b.n), kind: "building", sub: addr ? `${type} · ${addr}` : type, bonus: 1 + big + campusy + central, x: e.cx, y: e.cy, addr: !!addr,
-          key: k ? `${b.n}|building|${Math.round(e.cx)},${Math.round(e.cy)}` : null,
+        const it = {
+          label: b.n, n: norm(b.n), kind: "building", sub: addr ? `${type} · ${addr}` : type, bonus: 1 + big + campusy + central, x: e.cx, y: e.cy, bi: e.i, addr: !!addr,
+          key: k ? `${b.n}|building|${Math.round(e.cx)},${Math.round(e.cy)}` : null, cat: buildingCat(b),
           go: () => { flyToGround(e.cx, e.cy, clamp(Math.sqrt(e.area) * 6, 240, 900), { z: b.h * 0.5 }); showBuilding(e.i, { pin: true }); },
-        });
+        };
+        index.push(it);
+        entryOf.set(e.i, it);
       });
-    }
-    // the short names people use; a building people have a nickname for is a famous one, whatever OSM calls its type
-    const byLabel = new Map();
-    for (const it of index) if (!byLabel.has(it.label)) byLabel.set(it.label, it);
-    for (const [alias, name] of Object.entries(ALIASES)) {
-      const it = byLabel.get(name);
-      if (!it) continue;
-      if (!it.alt) { it.alt = []; it.bonus += 6; }
-      it.alt.push(norm(alias));
     }
     // landmarks the data leaves unnamed
     for (const L of LANDMARKS) {
@@ -883,7 +1028,7 @@ export function init(app) {
       L.x = x; L.y = y;
       L.bi = B.findIndex((b) => b && b.p && b.p[0] && !b.n && inRing(b.p[0], x, y));
       index.push({
-        label: L.n, n: norm(L.n), alt: L.aka.map(norm), kind: "building", sub: L.type, bonus: 14, x, y,
+        label: L.n, n: norm(L.n), alt: L.aka.map(norm), kind: "building", sub: L.type, bonus: 14, x, y, bi: L.bi >= 0 ? L.bi : undefined,
         go: () => { flyToGround(x, y, L.m, { z: 10 }); if (L.bi >= 0) showBuilding(L.bi, { pin: true }); else showPlace({ name: L.n, type: L.type, x, y }); },
       });
     }
@@ -901,19 +1046,22 @@ export function init(app) {
       index.push({
         label: a.n, n: k, kind: a.k === "plaza" ? "place" : "park", sub: type, bonus: a.k === "park" || a.k === "water" ? 6 : 3, x: cx, y: cy,
         key: prev ? `${a.n}|area|${Math.round(cx)}` : null,
-        go: () => { flyToGround(cx, cy, clamp(ext * 2.4, 280, 2400)); showPlace({ name: a.n, type, x: cx, y: cy, acres: ringArea(a.p[0]) / 4046.86 }); },
+        go: () => { flyToGround(cx, cy, clamp(ext * 2.4, 280, 2400)); showPlace({ name: a.n, type, x: cx, y: cy, acres: ringArea(a.p[0]) / 4046.86, on: a.on, al: a.al, wp: a.wp }); },
       });
     }
     // points of interest (skipping ones that merely repeat a named building on the same spot)
-    const bNear = (n, x, y) => { const L = byName.get(n); return L && L.some((e) => Math.hypot(e.cx - x, e.cy - y) < 60); };
+    const bNear = (n, x, y) => { const L = byName.get(n); return L && L.find((e) => Math.hypot(e.cx - x, e.cy - y) < 60); };
     for (const p of data.pois || []) {
       if (!p || !p.n || !Number.isFinite(p.x)) continue;
       const k = norm(p.n);
-      if (bNear(k, p.x, p.y)) continue;
+      const cat = categoryOfKind(p.k);
+      const twin = bNear(k, p.x, p.y);
+      // the building of the same name stands for it (a café that is a whole building is still a café)
+      if (twin) { const it = entryOf.get(twin.i); if (it && cat && !it.cat) it.cat = cat.id; continue; }
       const type = humanise(p.k) + (p.cu ? ` · ${cap(String(p.cu).split(";")[0].replace(/_/g, " "))}` : "");
       index.push({
         label: p.n, n: k, kind: "place", sub: type, bonus: /library|museum|theatre|memorial|artwork/.test(p.k) ? 2 : 0, x: p.x, y: p.y,
-        key: `${p.n}|place|${Math.round(p.x)},${Math.round(p.y)}`,
+        key: `${p.n}|place|${Math.round(p.x)},${Math.round(p.y)}`, cat: cat ? cat.id : null,
         go: () => { flyToGround(p.x, p.y, 260); showPlace({ name: p.n, type, x: p.x, y: p.y, poi: true }); },
       });
     }
@@ -938,36 +1086,217 @@ export function init(app) {
       const n = norm(s.name), bare = s.rank ? n.replace(/^(north|south|east|west) /, "") : n;
       index.push({ label: s.name, n, alt: bare !== n ? [bare] : null, kind: "street", sub: `${kind} · ${len} on the map`, bonus: s.rank * 3.5, go: () => showStreet(s, kind, len) });
     }
+    // the short names people use (a dining hall's too); a building people have a nickname for is a famous one, whatever OSM calls its type
+    const byLabel = new Map();
+    for (const it of index) if (!byLabel.has(it.label)) byLabel.set(it.label, it);
+    for (const [alias, name] of Object.entries(ALIASES)) {
+      const it = byLabel.get(name);
+      if (!it) continue;
+      if (!it.alt) { it.alt = []; it.bonus += 6; }
+      it.alt.push(norm(alias));
+    }
+    // the same names in canonical spelling (find.js canon: Ave/Avenue, Lab/Laboratories, 18th/Eighteenth, no "the"), kept
+    // only where they differ, so "dreese lab", "18th ave library" and "the schott" find what they mean
+    for (const it of index) {
+      const c = canon(it.label);
+      if (c && c !== it.n) it.c = c;
+      if (it.alt) { const ca = it.alt.map(canon).filter((a, j) => a && a !== it.alt[j]); if (ca.length) it.calt = ca; }
+    }
+    // the building codes on class schedules (building-codes.js): each to the same-named entry nearest the university's point
+    codeOf.clear();
+    const byName2 = new Map();
+    for (const it of index) if (it.kind === "building") (byName2.get(it.label) || byName2.set(it.label, []).get(it.label)).push(it);
+    for (const [code, name, lat, lon] of BUILDING_CODES) {
+      const list = byName2.get(name);
+      if (!list) continue;
+      const [x, y] = geo.toXY(lat, lon);
+      let best = list[0];
+      for (const it of list) if (Math.hypot(it.x - x, it.y - y) < Math.hypot(best.x - x, best.y - y)) best = it;
+      codeOf.set(code.toLowerCase(), best);
+      (best.codes || (best.codes = [])).push(code);
+    }
+    // parking garages the data leaves unnamed: found by the Parking category, not by name
+    for (let i = 0; i < B.length; i++) {
+      const b = B[i];
+      if (!b || b.n || !b.p || !b.p[0] || (b.part && !b.hidden) || buildingCat(b) !== "parking") continue;
+      const area = ringArea(b.p[0]);
+      if (area < 2000) continue;
+      const [cx, cy] = ringCentroid(b.p[0]);
+      catOnly.push({ label: "Parking garage", kind: "building", sub: b.a || "", x: cx, y: cy, bi: i, cat: "parking", key: `garage|${i}`,
+        go: () => { flyToGround(cx, cy, clamp(Math.sqrt(area) * 6, 240, 900), { z: b.h * 0.5 }); showBuilding(i, { pin: true }); } });
+    }
   }
   function searchLocal(raw) {
     if (!index) buildIndex();
     const qn = norm(raw);
     if (!qn) return [];
     const qt = qn.split(" ");
+    // the query in canonical spelling (one letter is too little to spell out: "n" is not yet "north")
+    const cq = qn.length > 1 ? canon(raw) : qn, cqt = cq.split(" ");
+    // a class location: a building (by name or schedule code) and a room ("Dreese 113", "DL 0113", "HI131", "SOE0100")
+    const rs = splitRoom(raw);
+    let code = codeOf.has(qn) ? qn : null, room = null, rq = null, rqt = null;
+    if (rs) {
+      const p = rs.place;
+      if (codeOf.has(p)) { code = p; room = rs.room; }
+      else if (rs.glued && p.length > 2 && codeOf.has(p.slice(0, -1))) { code = p.slice(0, -1); room = p.slice(-1) + rs.room; }   // a wing letter
+      else if (!rs.glued) { rq = canon(p); rqt = rq.split(" "); room = rs.room; }
+    }
+    const coded = code ? codeOf.get(code) : null;
     const out = [];
     for (const it of index) {
       let sc = textScore(qn, qt, it.n);
       if (it.alt) for (const a of it.alt) sc = Math.max(sc, textScore(qn, qt, a) - 3);
       if (it.n.startsWith("the ")) sc = Math.max(sc, textScore(qn, qt, it.n.slice(4)) - 1);
+      if (cq !== qn || it.c) {
+        sc = Math.max(sc, textScore(cq, cqt, it.c || it.n) - 1);
+        // nicknames too: "the horseshoe", "the RPAC", "med center" (each alias in both spellings)
+        if (it.alt && cq !== qn) for (const a of it.alt) sc = Math.max(sc, textScore(cq, cqt, a) - 4);
+        if (it.calt) for (const a of it.calt) sc = Math.max(sc, textScore(cq, cqt, a) - 4);
+      }
+      // the same name with a room after it: the building, saying the room back
+      let inRoom = false;
+      if (rq && it.kind === "building") {
+        let r = textScore(rq, rqt, it.c || it.n);
+        if (it.calt || it.alt) for (const a of it.calt || it.alt) r = Math.max(r, textScore(rq, rqt, a) - 3);
+        if (r - 2 > sc) { sc = r - 2; inRoom = true; }
+      }
+      let score = sc > 0 ? Math.min(1, (sc + it.bonus) / 110) : 0;
+      let sub = inRoom ? `Room ${roomLabel(room)} · ${it.sub}` : it.sub;
+      // a code is a whole word on its own, any case: alone it ranks below a bus route of the same letters ("BE")
+      if (it === coded) { score = room ? 0.99 : 0.86; sub = [it.codes[0], room ? `Room ${roomLabel(room)}` : "", it.sub].filter(Boolean).join(" · "); }
       // the other modules score 0..1, so ours are scaled onto the same range
-      if (sc > 0) out.push({ label: it.label, sub: it.sub, kind: it.kind, key: it.key || undefined, x: it.x, y: it.y, addr: it.addr, score: Math.min(1, (sc + it.bonus) / 110), go: it.go });
+      if (score > 0) out.push({ label: it.label, sub, kind: it.kind, key: it.key || undefined, x: it.x, y: it.y, bi: it.bi, addr: it.addr, score, go: it.go });
     }
     out.sort((a, b) => b.score - a.score);
     return out.slice(0, 14);
   }
   providers.push(searchLocal);
 
+  // ---------------------------------------------------------------- addresses ("1858 Neil Ave", "1739 N High St, Columbus, OH 43210")
+  // Every building with an address in the data (most are unnamed houses), one entry per address and place, built the
+  // first time someone types a house number.
+  let addrIndex = null;
+  function buildAddrIndex() {
+    addrIndex = [];
+    const B = data.buildings || [], byAddr = new Map();
+    for (let i = 0; i < B.length; i++) {
+      const b = B[i];
+      if (!b || !b.a || !b.p || !b.p[0] || (b.part && !b.hidden)) continue;
+      const pa = parseAddress(b.a);
+      if (!pa) continue;
+      const [cx, cy] = ringCentroid(b.p[0]), area = ringArea(b.p[0]);
+      const k = norm(b.a);
+      let list = byAddr.get(k);
+      if (!list) byAddr.set(k, (list = []));
+      const near = list.find((e) => Math.hypot(e.cx - cx, e.cy - cy) < 160);
+      // a named footprint stands for the address over an unnamed one, then the biggest
+      if (near) { if ((!!b.n > near.named) || (!!b.n === near.named && area > near.area)) Object.assign(near, { i, cx, cy, area, named: !!b.n }); continue; }
+      list.push({ i, cx, cy, area, named: !!b.n, pa });
+    }
+    for (const list of byAddr.values()) for (const e of list) addrIndex.push(e);
+  }
+  function searchAddress(raw) {
+    const q = parseAddressQuery(raw);
+    if (!q) return [];
+    if (!index) buildIndex();
+    if (!addrIndex) buildAddrIndex();
+    const hits = [], street = [];
+    for (const e of addrIndex) {
+      const m = addressMatch(q, e.pa);
+      if (m > 1) hits.push({ e, m }); else if (m > 0) street.push({ e, m });
+    }
+    // no building has that number: the nearest numbers on that street, so a typo or a missing house still lands close
+    let near = [];
+    if (!hits.length && street.length) {
+      const gap = (e) => Math.min(...e.pa.nums.map(([lo, hi]) => (q.num < lo ? lo - q.num : q.num > hi ? q.num - hi : 0)));
+      near = street.filter((x) => x.m >= 0.95).sort((a, b) => gap(a.e) - gap(b.e)).slice(0, 3);
+    }
+    return hits.sort((a, b) => b.m - a.m).slice(0, 8).concat(near).map(({ e, m }, k) => {
+      const b = data.buildings[e.i], type = b.am ? humanise(b.am) : humanise(b.k);
+      const it = entryOf.get(e.i);
+      const exact = m > 1;
+      return {
+        label: b.n || b.a, kind: "building", key: `addr|${e.i}`, x: e.cx, y: e.cy, bi: e.i, addr: true,
+        sub: (b.n ? [b.a, type] : [type]).concat(exact ? [] : [`no ${q.num} on the map`]).join(" · "),
+        score: exact ? 0.9 + 0.08 * (m - 1) : 0.6 - k * 0.01,
+        go: it ? it.go : () => { flyToGround(e.cx, e.cy, clamp(Math.sqrt(e.area) * 6, 240, 900), { z: (b.h || 0) * 0.5 }); showBuilding(e.i, { pin: true }); },
+      };
+    });
+  }
+  providers.push(searchAddress);
+
+  // ---------------------------------------------------------------- needs ("coffee", "somewhere to eat", the chips under an empty box)
+  // A category lists its places nearest the middle of the view first, each with a straight-line walk like the building
+  // card's. The search panel shows what was understood above the list (lastCategory).
+  let lastCategory = null;
+  function searchCategory(raw) {
+    const c = categoryOf(raw);
+    lastCategory = null;
+    if (!c) return [];
+    if (!index) buildIndex();
+    const [vx, vy] = view.centreGround();
+    const all = index.filter((it) => it.cat === c.id).concat(catOnly.filter((it) => it.cat === c.id));
+    if (!all.length) return [];
+    lastCategory = { c, n: all.length };
+    for (const it of all) it._d = Math.hypot(it.x - vx, it.y - vy);
+    all.sort((a, b) => a._d - b._d);
+    // (their walk already tells same-named places apart: tellApart leaves results with one alone)
+    return all.slice(0, 12).map((it, k) => ({
+      label: it.label, kind: it.kind, key: it.key || undefined, x: it.x, y: it.y, bi: it.bi,
+      sub: [it.sub, it.addr ? "" : streetNear(it.x, it.y)].filter(Boolean).join(" · "),
+      walk: Math.max(1, Math.round(it._d / WALK_M_PER_MIN)), score: 0.96 - k * 0.002, go: it.go,
+    }));
+  }
+  providers.push(searchCategory);
+
   // ============================================================================================== building, place and street cards
   let pin = null;                        // { x, y, z, t0, card }
   let street = null;                     // { s, t0 }
-  const nearTargets = new Map();         // card id → { x, y, el, sig }
+  const nearTargets = new Map();         // card id → { id, x, y, rings, el, html, key, walks, job } (see nearBlock)
+
+  // A line of history for the best-known places (lore.js, loaded with this module's ?v=; a card opened before it
+  // arrives simply goes without). Matched by name and position, so a data rebuild can't attach it to the wrong place.
+  let lore = [], loreM = 250;
+  import(`./lore.js${new URL(import.meta.url).search}`).then((m) => { lore = m.LORE || []; loreM = m.MATCH_M || loreM; }, (e) => console.warn("[ui] lore", e));
+  function loreFor(name, x, y) {
+    for (const e of name ? lore : []) {
+      if (e.n !== name) continue;
+      const [ex, ey] = geo.toXY(e.at[0], e.at[1]);
+      if (Math.hypot(ex - x, ey - y) <= loreM) return e;
+    }
+    return null;
+  }
+  const wikiUrl = (wp) => {
+    const m = /^(?:([a-z]{2,3}(?:-[a-z]+)?):)?(.+)$/.exec(String(wp));
+    return `https://${m[1] || "en"}.wikipedia.org/wiki/${encodeURIComponent(m[2].replace(/ /g, "_"))}`;
+  };
+  const outLink = (url, label) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(label)} ↗</a>`;
+  /** What a card remembers: the architect, former and other names (OSM), a line of history and where it comes from.
+   *  Empty when there is nothing to add. */
+  function memoryHtml(f, L) {
+    const rows = [];
+    if (L && L.arch) rows.push(["Architect", L.arch]);
+    if (f.on) rows.push(["Formerly", f.on]);
+    if (f.al) rows.push(["Also called", f.al]);
+    let html = rows.length ? `<dl class="ui-facts">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>` : "";
+    if (L) html += `<p class="ui-lore">${esc(L.text)}</p>`;
+    const wiki = f.wp ? wikiUrl(f.wp) : null;
+    const cited = L ? L.src.map((s) => outLink(s[1], s[0])) : [];
+    const wikiCited = L && wiki && L.src.some((s) => s[1] === wiki);
+    if (cited.length || wiki) {
+      html += `<p class="ui-src">` + (cited.length ? `<span>${cited.length > 1 ? "Sources" : "Source"}: ${cited.join(" · ")}</span>` : "") +
+        (wiki && !wikiCited ? `<span>${outLink(wiki, "Wikipedia")}</span>` : "") + `</p>`;
+    }
+    return html;
+  }
 
   function buildingInfo(i) {
     const B = data.buildings, b = B[i];
     if (!index) buildIndex();
     const ring = b.p[0];
     const [cx, cy] = ringCentroid(ring);
-    let name = b.n || null, parent = null;
+    let name = b.n || null, parent = null, root = i;
     if (!name) {
       for (const L of LANDMARKS) if (L.x != null && inRing(ring, L.x, L.y)) { name = L.n; parent = { k: null, type: L.type }; break; }
     }
@@ -981,17 +1310,18 @@ export function init(app) {
         const a = B[j]._area || (B[j]._area = ringArea(r));
         if (a < bestA) { bestA = a; best = j; }
       }
-      if (best >= 0) { parent = B[best]; name = parent.n; }
+      if (best >= 0) { parent = B[best]; name = parent.n; root = best; }
     }
     const src = parent && parent.p ? parent : b;
     const type = parent && parent.type ? parent.type : src.am ? humanise(src.am) : humanise(src.k === "yes" && b.k !== "yes" ? b.k : src.k);
     // a clicked wing stands for the whole named building: its footprint, its tallest point
     const whole = parent && parent.p ? parent : null;
     return {
-      name, type, cx, cy, h: b.h || 0,
+      name, type, cx, cy, h: b.h || 0, root,
       addr: b.a || (parent && parent.a) || null,
       floors: whole ? Math.max(b.lv || 0, whole.lv || 0) || null : b.lv || null,
       year: b.y || (parent && parent.y) || null,
+      on: b.on || (parent && parent.on) || null, al: b.al || (parent && parent.al) || null, wp: b.wp || (parent && parent.wp) || null,
       tallest: whole ? Math.max(b.h || 0, whole.h || 0) : b.h || 0,
       area: whole ? ringArea(whole.p[0]) : ringArea(ring),
     };
@@ -1006,12 +1336,28 @@ export function init(app) {
     return `<div class="ui-stats">${st.map(([v, l]) => `<div class="ui-stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join("")}</div>`;
   }
 
-  /** Body for "nearest stops", filled now and again whenever the bus data changes. */
-  function nearBlock(cardId, x, y) {
+  // ---------------------------------------------------------------- nearest bus stops: the walk there, the next buses
+  // Stops are ranked and timed by the walk on the footpath graph (directions.js: app.directions.walk) once that graph is
+  // built: the NEAR_CANDS nearest in a straight line are routed in an idle moment after the card opens (a few ms), and
+  // the NEAR_SHOW quickest shown, so the rows can move once, when the walks arrive. Until then, or with no footpaths to
+  // route on, it is the straight line at WALK_M_PER_MIN, shown as "about" (~). So is a walk the graph makes implausibly
+  // long (NEAR_DETOUR times the straight line and NEAR_SLACK_S more: off campus, where few sidewalks are mapped). Under
+  // each stop, its next buses from the live feed (app.transit.departures, as on the stop's own card), soonest first; a
+  // bus that leaves before the reader could walk there is muted and the first they can make leads. Nothing while the
+  // feed loads or is down (never a timetable's guess). They tick on every 5 s while a card is open.
+  const NEAR_SHOW = 3, NEAR_CANDS = 7, NEAR_DETOUR = 2.5, NEAR_SLACK_S = 300, WALK_MS = 1.35;
+  const SOON_S = 3600;              // a bus further off than this is not "soon"
+  let feedAt = 0, nearTimer = 0;    // when the feed first answered (a moment's grace before "No buses soon"); the tick
+  const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 400 }) : setTimeout(fn, 40));
+
+  /** Body for "nearest stops", filled now and again whenever the bus data changes (rings: the building's footprint) */
+  function nearBlock(cardId, x, y, rings = null) {
     const wrap = document.createElement("div");
     wrap.className = "ui-near";
-    nearTargets.set(cardId, { x, y, el: wrap, sig: null });
-    fillNear(nearTargets.get(cardId));
+    const nt = { id: cardId, x, y, rings, el: wrap, html: "", key: "", walks: null, job: 0 };
+    nearTargets.set(cardId, nt);
+    fillNear(nt);
+    if (!nearTimer) nearTimer = setInterval(tickNear, 5000);
     wrap.addEventListener("click", (e) => {
       const b = e.target.closest("[data-stop]");
       if (!b) return;
@@ -1019,6 +1365,10 @@ export function init(app) {
       if (t && typeof t.openStop === "function") { try { t.openStop(b.dataset.stop); } catch (err) { console.warn("[ui] openStop", err); } }
     });
     return wrap;
+  }
+  function tickNear() {
+    if (!document.hidden) refreshNearStops();
+    if (!nearTargets.size) { clearInterval(nearTimer); nearTimer = 0; }
   }
   function nearestStops(x, y, n) {
     const t = app.transit, stops = t && t.stops;
@@ -1030,31 +1380,108 @@ export function init(app) {
       const [sx, sy] = geo.toXY(+s.lat, +s.lon);
       const d = Math.hypot(sx - x, sy - y);
       if (best.length === n && d >= best[n - 1].d) continue;
-      best.push({ s, d });
+      best.push({ s, d, sx, sy });
       best.sort((a, b) => a.d - b.d);
       if (best.length > n) best.pop();
     }
     return best;
   }
+  /** the stops to show: { s, d, secs, min, about } quickest first (by the walk once it is known) */
+  function nearRows(nt) {
+    const cands = nearestStops(nt.x, nt.y, NEAR_CANDS);
+    if (!cands) return null;
+    const key = cands.map((e) => e.s.id).join("|");
+    if (key !== nt.key) { nt.key = key; nt.walks = null; timeWalks(nt, cands); }
+    const rows = cands.map(({ s, d }) => {
+      const w = nt.walks && nt.walks.get(s.id);
+      return w ? { s, d, secs: w.secs, min: w.min, about: false } : { s, d, secs: (d / WALK_M_PER_MIN) * 60, min: Math.max(1, Math.round(d / WALK_M_PER_MIN)), about: true };
+    });
+    if (nt.walks) rows.sort((a, b) => a.secs - b.secs || a.d - b.d);
+    return rows.slice(0, NEAR_SHOW);
+  }
+  function timeWalks(nt, cands) {
+    const D = app.directions;
+    if (!D || !D.ready || typeof D.walk !== "function") return;     // not built yet: "walk-ready" comes back here
+    // a walk or two per idle moment (each well under a millisecond on a laptop, a few on a slow phone), shown together
+    const job = ++nt.job, key = nt.key, from = { x: nt.x, y: nt.y, rings: nt.rings }, walks = new Map();
+    let k = 0;
+    const step = (dl) => {
+      if (nt.job !== job || nt.key !== key || nearTargets.get(nt.id) !== nt || !cards.has(nt.id)) return;
+      do {
+        const { s, d, sx, sy } = cands[k++];
+        let w = null;
+        try { w = D.walk(from, { x: sx, y: sy }); } catch (e) { console.warn("[ui] walk to stop", e); }
+        if (w && w.secs <= (d / WALK_MS) * NEAR_DETOUR + NEAR_SLACK_S) walks.set(s.id, w);
+      } while (k < cands.length && dl && dl.timeRemaining && dl.timeRemaining() > 6);
+      if (k < cands.length) { idle(step); return; }
+      nt.walks = walks;
+      fillNear(nt);
+    };
+    idle(step);
+  }
+  app.on("walk-ready", () => { for (const nt of nearTargets.values()) nt.key = ""; refreshNearStops(); });
+
+  /** a stop's coming buses from the live feed, soonest first; null when the feed can't say (loading, down) */
+  function arrivalsAt(id) {
+    const t = app.transit;
+    if (!t || !t.ok || !t.updated || typeof t.departures !== "function") return null;
+    let list;
+    try { list = t.departures(id); } catch { return null; }
+    return Array.isArray(list) ? list.filter((a) => a && Number.isFinite(a.secs) && a.secs <= SOON_S && !a.scheduled && !a.ghost) : null;
+  }
+  /** the next buses at a stop for a reader r.secs away on foot: { html, said, est } (html and said empty: say nothing) */
+  function nextBuses(r) {
+    const arr = arrivalsAt(r.s.id);
+    if (!arr) return { html: "", said: "", est: false };
+    if (!arr.length) {
+      const settled = feedAt && performance.now() - feedAt > 4000;
+      return settled ? { html: `<span class="ui-next ui-next-none">No buses soon</span>`, said: " No buses soon.", est: false } : { html: "", said: "", est: false };
+    }
+    // the first bus the reader can make leads; the one just before it, gone by the time they get there, stays, muted.
+    // (made by the numbers on the row too: a bus "7 min" away is not one to make on an "8 min" walk)
+    const missed = (a) => a.secs < r.secs || (a.due || a.secs <= 60 ? 0 : Math.round(a.secs / 60)) < r.min;
+    const make = arr.findIndex((a) => !missed(a));
+    const shown = make <= 0 ? arr.slice(0, 2) : [arr[make - 1], arr[make]];
+    let html = "", said = [], est = false;
+    for (const a of shown) {
+      const due = a.due || a.secs <= 60, m = Math.max(1, Math.round(a.secs / 60)), miss = missed(a);
+      est = est || !!a.estimated;
+      const t = due ? "due" : `${a.estimated ? "~" : ""}${m} min`;
+      html += `${html ? `<span class="ui-sep" aria-hidden="true">·</span>` : ""}<span class="ui-arr${miss ? " miss" : make >= 0 && a === arr[make] ? " lead" : ""}"${miss ? ` title="Leaves before you could walk there"` : ""}>${routeChip(routeByCode(a.routeCode), a.routeCode)}<span>${esc(t)}</span>${miss ? "<small>too soon</small>" : ""}</span>`;
+      said.push(`${a.routeCode} ${due ? "due now" : `in ${a.estimated ? "about " : ""}${m} minute${m === 1 ? "" : "s"}`}${miss ? ", likely gone before you get there" : ""}`);
+    }
+    return { html: `<span class="ui-next">${html}</span>`, said: ` Next buses: ${said.join("; ")}.`, est };
+  }
   function fillNear(nt) {
-    const near = nearestStops(nt.x, nt.y, 3);
-    const sig = near ? near.map((e) => `${e.s.id}:${(e.s.routes || []).join(",")}`).join("|") + `|${routeList().length}` : String(!!app.transit);
-    if (sig === nt.sig) return;
-    nt.sig = sig;
-    let html = `<h3 class="ui-h">Nearest bus stops</h3>`;
-    if (!near) html += `<p class="ui-note">Bus stops appear once the CABS feed loads.</p>`;
-    else if (!near.length) html += `<p class="ui-note">No bus stops are known right now.</p>`;
+    const near = nearRows(nt);
+    const t = app.transit, live = !!(t && t.ok && t.updated);
+    let html = "", body = "", est = false, any = false;
+    if (!near) body = `<p class="ui-note">Bus stops appear once the CABS feed loads.</p>`;
+    else if (!near.length) body = `<p class="ui-note">No bus stops are known right now.</p>`;
     else {
-      html += `<ul class="ui-stops">` + near.map(({ s, d }) => {
-        const min = Math.max(1, Math.round(d / WALK_M_PER_MIN));
+      body = `<ul class="ui-stops">` + near.map((r) => {
+        const { s, min, about } = r, name = s.name || "Bus stop";
+        const nb = nextBuses(r);
+        est = est || nb.est; any = any || !!nb.html;
         const chips = (Array.isArray(s.routes) ? s.routes : []).slice(0, 6).map((code) => routeChip(routeByCode(code), code)).join("");
-        return `<li><button type="button" class="ui-stop" data-stop="${esc(s.id)}" aria-label="${esc(s.name || "Bus stop")}, ${min} minute walk"><span><span class="ui-stop-name">${esc(s.name || "Bus stop")}</span>` +
-          (chips ? `<span class="ui-stop-routes">${chips}</span>` : "") + `</span><span class="ui-walk">${icon("walk")}${min} min</span></button></li>`;
+        return `<li><button type="button" class="ui-stop" data-stop="${esc(s.id)}" aria-label="${esc(name)}, ${about ? "about " : ""}${min} minute walk.${esc(nb.said)}"><span><span class="ui-stop-name">${esc(name)}</span>` +
+          (chips ? `<span class="ui-stop-routes">${chips}</span>` : "") + nb.html + `</span><span class="ui-walk"${about ? ` title="About ${min} min in a straight line"` : ""}>${icon("walk")}${about ? "~" : ""}${min} min</span></button></li>`;
       }).join("") + `</ul>`;
     }
+    // the next buses are the real ones, now: said so beside them (and beside a previewed clock)
+    const tag = any && live ? (t.mock ? "mock" : app.clock && app.clock.simulated ? "live now" : "live") : "";
+    html = `<h3 class="ui-h ui-near-h">Nearest bus stops${tag ? `<span class="ui-near-tag${t.mock ? " mock" : ""}">${tag}</span>` : ""}</h3>` + body +
+      (est ? `<p class="ui-near-foot">~ estimated from the bus's position</p>` : "");
+    if (html === nt.html) return;
+    // rebuilt as the minutes tick: a keyboard or screen-reader user keeps their place on the stop they were on
+    const a = document.activeElement, keep = a && nt.el.contains(a) && a.dataset && a.dataset.stop;
+    nt.html = html;
     nt.el.innerHTML = html;
+    if (keep) { const b = nt.el.querySelector(`[data-stop="${CSS.escape(keep)}"]`); if (b) b.focus({ preventScroll: true }); }
   }
   function refreshNearStops() {
+    const t = app.transit;
+    if (!feedAt && t && t.ok && t.updated) feedAt = performance.now();
     for (const [id, nt] of nearTargets) { if (!cards.has(id)) nearTargets.delete(id); else fillNear(nt); }
   }
 
@@ -1062,11 +1489,16 @@ export function init(app) {
     const b = data.buildings && data.buildings[i];
     if (!b || !b.p || !b.p[0]) return null;
     const info = buildingInfo(i);
+    const L = loreFor(info.name, info.cx, info.cy);
+    if (L && L.y != null) info.year = L.y || null;            // the sources' year, or none where they contradict OSM's
+    if (info.year > app.now().getFullYear()) info.year = null;  // not built yet
     const title = info.name || info.addr || info.type;
     const subtitle = info.name ? info.type : info.addr ? info.type : "";
     const wrap = document.createElement("div");
-    wrap.innerHTML = statsHtml(info) + (info.name && info.addr ? `<p class="ui-line">${icon("place")}<span>${esc(info.addr)}</span></p>` : "");
-    wrap.append(nearBlock("building", info.cx, info.cy));
+    wrap.innerHTML = statsHtml(info) + (info.name && info.addr ? `<p class="ui-line">${icon("place")}<span>${esc(info.addr)}</span></p>` : "") + memoryHtml(info, L);
+    const acts = placeActions(buildingPlace(i, info), "building");
+    if (acts) wrap.append(acts);
+    wrap.append(nearBlock("building", info.cx, info.cy, (data.buildings[info.root] || b).p));
     if (opts.pin) setPin(info.cx, info.cy, info.h, "building"); else if (pin && pin.card === "building") pin = null;
     const h = card({
       id: "building", title, subtitle, body: wrap, anchor: { x: info.cx, y: info.cy, z: info.h },
@@ -1075,7 +1507,7 @@ export function init(app) {
     app.emit("select-building", { index: i });
     return h;
   }
-  function showPlace({ name, type, x, y, poi, acres }) {
+  function showPlace({ name, type, x, y, poi, acres, on, al, wp }) {
     const wrap = document.createElement("div");
     let inside = "";
     if (poi) {
@@ -1085,7 +1517,9 @@ export function init(app) {
       }
     }
     wrap.innerHTML = (acres > 0.05 ? `<div class="ui-stats"><div class="ui-stat"><b>${acres >= 10 ? fmtInt(acres) : acres.toFixed(1)}</b><span>acres</span></div><div class="ui-stat"><b>${fmtInt(acres * 4046.86 * SQFT)}</b><span>sq ft</span></div></div>` : "") +
-      (inside ? `<p class="ui-line">${icon("building")}<span>In ${esc(inside)}</span></p>` : "");
+      (inside ? `<p class="ui-line">${icon("building")}<span>In ${esc(inside)}</span></p>` : "") + memoryHtml({ on, al, wp }, loreFor(name, x, y));
+    const acts = placeActions({ kind: "place", name, sub: type, x, y, z: 0 }, "place");
+    if (acts) wrap.append(acts);
     wrap.append(nearBlock("place", x, y));
     setPin(x, y, 0, "place");
     return card({ id: "place", title: name, subtitle: type, body: wrap, anchor: { x, y, z: 0 }, onClose: () => { if (pin && pin.card === "place") pin = null; } });
@@ -1114,8 +1548,104 @@ export function init(app) {
   }
   function setPin(x, y, z = 0, cardId = null) { pin = x == null ? null : { x, y, z, t0: performance.now(), card: cardId }; }
 
-  app.on("pick-building", (p) => { if (p && p.index >= 0) showBuilding(p.index); });
-  app.on("click-empty", () => { closeCard(); closePanel(); closeSearch(); });
+  app.on("pick-building", (p) => {
+    if (!p || p.index < 0) return;
+    if (!picker) { showBuilding(p.index); return; }
+    pickPlace(buildingPlace(p.index));
+    // labels.js lights up a picked building as it does for its card; with no card open, it fades again
+    queueMicrotask(() => { if (!cards.has("building")) app.emit("select-building", { index: -1 }); });
+  });
+  app.on("click-empty", (p) => {
+    if (picker && p && p.ground) { pickPlace({ kind: "point", x: p.ground[0], y: p.ground[1], z: 0 }); return; }
+    closeCard(); closePanel(); closeSearch();
+  });
+
+  // ---------------------------------------------------------------- places: card actions and picking one (app.ui.pick)
+  // A place is { kind: "building"|"stop"|"place"|"point", name?, sub?, x, y, z?, bi? (building index: the footprint that
+  // stands for the whole named building), stop? (stop id) }.
+  function buildingPlace(i, info = buildingInfo(i)) {
+    const B = data.buildings;
+    return { kind: "building", bi: info.root, name: info.name || info.addr || info.type, sub: info.name ? info.type : "", x: info.cx, y: info.cy, z: Math.max(info.h, (B[info.root] && B[info.root].h) || 0) };
+  }
+  function resultPlace(r) {
+    if (r.bi != null && data.buildings[r.bi]) { const p = buildingPlace(r.bi); if (r.label) p.name = r.label; return p; }
+    if (r.stop != null) return { kind: "stop", stop: r.stop, name: r.label, sub: r.sub, x: r.x, y: r.y, z: 0 };
+    return { kind: r.kind === "building" ? "building" : "place", name: r.label, sub: r.sub, x: r.x, y: r.y, z: 0 };
+  }
+  /** the top card and the place it is about ({ id, title, place }), or null when the top card is about no place */
+  function topPlace() {
+    const h = topCard();
+    return h && h._st.place ? { id: h.id, title: h._st.title, place: h._st.place } : null;
+  }
+  /** the search entry (a named area, a point of interest, a landmark the data leaves unnamed) whose card stands at
+   *  ground (x, y), within r metres: { name, x, y, go() } (go flies there and opens its card, as the search result does) */
+  function placeAt(x, y, r = 2.5) {
+    if (!index) buildIndex();
+    let best = null;
+    for (const e of index) {
+      if (e.bi != null || e.stop != null || e.kind === "street" || !Number.isFinite(e.x)) continue;
+      const d = Math.hypot(e.x - x, e.y - y);
+      if (d <= r) { r = d; best = e; }
+    }
+    return best ? { name: best.label, x: best.x, y: best.y, go: best.go } : null;
+  }
+  const placeActs = [];
+  function addPlaceAction(a) {
+    if (!a || !a.id || typeof a.run !== "function") return;
+    const k = placeActs.findIndex((x) => x.id === a.id);
+    if (k >= 0) placeActs[k] = a; else placeActs.push(a);
+  }
+  /** a row of the registered actions for a place, for a card's body (null when there are none) */
+  let actsFor = null;
+  function placeActions(place, cardId = null) {
+    if (place && cardId) actsFor = { id: String(cardId), place };
+    if (!place || !placeActs.length) return null;
+    const row = document.createElement("div");
+    row.className = "ui-acts";
+    for (const a of placeActs) {
+      try { if (a.test && !a.test(place)) continue; } catch { continue; }
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "ui-act";
+      b.innerHTML = `${a.icon ? icon(a.icon) : ""}<span></span>`;
+      // (a label may be a function of the place: "Stop 3 on the history walk", ui/tour.js)
+      b.lastChild.textContent = (typeof a.label === "function" ? a.label(place) : a.label) || a.id;
+      if (a.title) b.setAttribute("aria-label", a.title);
+      b.addEventListener("click", () => { try { a.run(place, { cardId }); } catch (e) { console.warn("[ui] place action", e); } });
+      row.append(b);
+    }
+    return row.firstChild ? row : null;
+  }
+  // While a picker is set, a building clicked on the map, a spot of open ground, or a search result (one that has a place
+  // on the map) goes to it instead of opening a card. One pick per call; onPick returning false keeps it picking.
+  let picker = null;
+  function pick(opts = {}) {
+    const p = { prompt: String(opts.prompt || "Pick a place on the map"), onPick: opts.onPick, onCancel: opts.onCancel };
+    picker = p;
+    body.classList.add("ui-picking");
+    // the field's last words (the place just chosen) would list that place again: empty, it shows the prompt
+    if (qEl && !searchOpen) qEl.value = "";
+    if (searchOpen) renderResults();
+    return { cancel() { if (picker === p) endPick(); }, get active() { return picker === p; } };
+  }
+  function endPick() {
+    picker = null;
+    body.classList.remove("ui-picking");
+    if (searchOpen) renderResults();
+  }
+  function pickPlace(place) {
+    const p = picker;
+    if (!p) return;
+    let keep = false;
+    try { keep = typeof p.onPick === "function" && p.onPick(place) === false; } catch (e) { console.warn("[ui] pick", e); }
+    if (!keep && picker === p) endPick();
+  }
+  function cancelPick() {
+    const p = picker;
+    if (!p) return;
+    endPick();
+    try { if (p.onCancel) p.onCancel(); } catch (e) { console.warn("[ui] pick cancel", e); }
+  }
 
   // ---------------------------------------------------------------- what the UI draws on the map: the search pin, the card's leader
   // Frames (ARCHITECTURE.md "Frame scheduling"): these layers are still pictures except while the pin drops, the street
@@ -1186,7 +1716,7 @@ export function init(app) {
     const ax = P[0], ay = P[1];
     if (ax < -30 || ay < -30 || ax > view.w + 30 || ay > view.h + 30) return;
     const marked = SELF_MARKED.has(top.id) || a.mark === false;
-    if (!isPhone()) {
+    if (!isPhone() && !app.snapshot) {      // (a picture of the map leaves the card out, so its leader too)
       if (cardsDirty || !cardRect) { cardRect = top.el.getBoundingClientRect(); cardsDirty = false; }
       const r = cardRect;
       const ex = marked ? ax - LEADER_GAP : ax;
@@ -1344,8 +1874,19 @@ export function init(app) {
       return ok;
     } catch { return false; }
   }
+  // the link to this view: a previewed scene (the campus clock panel keeps it in the address bar) and every module's own
+  // switch (?walk=…) travel with it
+  const SCENE_KEYS = ["time", "speed", "season", "weather", "snow"];
+  const prettyQS = (sp) => sp.toString().replace(/%3A/gi, ":").replace(/%2C/gi, ",").replace(/=(?=&|$)/g, "");
+  const shareUrl = () => {
+    const cur = new URLSearchParams(location.search), keep = new URLSearchParams();
+    for (const k of SCENE_KEYS) if (cur.has(k)) keep.set(k, cur.get(k));
+    for (const [k, v] of shareParams) keep.set(k, v);
+    return `${location.origin}${location.pathname}?at=${viewParts()}${keep.toString() ? "&" + prettyQS(keep) : ""}`;
+  };
   btn("btn-share", async () => {
-    const url = `${location.origin}${location.pathname}?at=${viewParts()}`;
+    if (panels.share) return;          // share.js's panel owns the button once it has loaded
+    const url = shareUrl();
     if (await copyText(url)) toast("Link copied");
     else window.prompt("Copy this link to share the view:", url);
   });
@@ -1367,8 +1908,17 @@ export function init(app) {
     lastHash = h;
     const sp = new URLSearchParams(location.search);
     sp.delete("at");          // ?at= wins over the hash on load, so it must not linger once the view has moved
-    const qs = sp.toString();
+    const qs = prettyQS(sp);
     try { history.replaceState(history.state, "", `${location.pathname}${qs ? "?" + qs : ""}#${h}`); } catch { /* sandboxed */ }
+  }
+  // a module's own switch in the address bar (?walk=…): kept there as the view changes, and carried by Share
+  const shareParams = new Map();
+  function setParam(k, v) {
+    k = String(k);
+    const sp = new URLSearchParams(location.search);
+    if (v == null || v === "") { sp.delete(k); shareParams.delete(k); } else { sp.set(k, String(v)); shareParams.set(k, String(v)); }
+    const qs = prettyQS(sp);
+    try { history.replaceState(history.state, "", `${location.pathname}${qs ? "?" + qs : ""}${location.hash}`); } catch { /* sandboxed */ }
   }
   // the About page's links back to the map carry this view in the hash, so returning lands here, not on the intro
   function carryView(h) { for (const a of aboutLinks) a.setAttribute("href", `about.html#${h}`); }
@@ -1392,6 +1942,7 @@ export function init(app) {
     if (e.key !== "Escape") return;
     if (searchOpen) { escapeSearch(); return; }
     if (openPanelName) { closePanel(true); return; }
+    if (picker) { cancelPick(); e.preventDefault(); return; }
     const t = topCard();
     if (t) { t.close(); e.preventDefault(); }
   });
@@ -1453,6 +2004,7 @@ export function init(app) {
     // build the search index while the reader is still looking, so the first keystroke answers at once
     const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500));
     idle(() => { if (!index) buildIndex(); }, { timeout: 5000 });
+    idle(() => { if (!addrIndex) buildAddrIndex(); }, { timeout: 8000 });
     // a beat for the loading screen to fade; if ui.js arrived after the first full frame this still glides
     if (intro === "waiting") setTimeout(startIntro, 350);
   };
@@ -1460,18 +2012,72 @@ export function init(app) {
   // never leave the reader behind a drawing screen if the map is merely slow
   setTimeout(() => { if (!body.classList.contains("ready")) { body.classList.add("ready"); onReady(); } }, 45000);
 
+  // ---------------------------------------------------------------- the page over the map
+  // The boxes the page lays over the map (the bar and an open panel, the map buttons, the status line and credits, open
+  // cards), as [x0, y0, x1, y1] in canvas CSS px with a 4 px margin, for things drawn on the canvas that must stay
+  // readable (a score chip). Layout reads aren't free: read at most once a second while frames run, and again (with a
+  // frame) once anything opens, closes or resizes and its animation has settled.
+  const chromeBoxes = [];
+  let chromeT = -1e9;
+  function chrome() {
+    const t = performance.now();
+    if (t - chromeT < 1000) return chromeBoxes;
+    chromeT = t;
+    chromeBoxes.length = 0;
+    const rc = app.canvas.getBoundingClientRect();
+    for (const el of document.querySelectorAll("#bar, .bar .panel:not([hidden]), #map-btns, #status, #credits, #cards > .card")) {
+      const q = el.getBoundingClientRect();
+      if (q.width < 1 || q.height < 1) continue;
+      chromeBoxes.push([q.left - rc.left - 4, q.top - rc.top - 4, q.right - rc.left + 4, q.bottom - rc.top + 4]);
+    }
+    return chromeBoxes;
+  }
+  // (and say so once it has settled: "chrome", which labels.js places its labels again on, and which draws a frame)
+  function chromeSoon() { chromeT = -1e9; setTimeout(() => { chromeT = -1e9; app.emit("chrome"); }, 320); }
+  window.addEventListener("resize", chromeSoon);
+  app.on("card-open", chromeSoon);
+  app.on("card-close", chromeSoon);
+  const hits = (B, x0, y0, x1, y1) => B.some((b) => x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1]);
+  // a w×h box wanted at (x, y): the nearest place clear of the page's boxes and inside the map, moved just past the edges
+  // of the boxes in the way (a few rounds, for a box pushed from one into another); (x, y) itself when nothing is clear
+  function keepClear(x, y, w, h) {
+    const B = chrome(), W = view.w, H = view.h;
+    const ok = (a, b) => a >= 0 && b >= 0 && a + w <= W && b + h <= H && !hits(B, a, b, a + w, b + h);
+    if (ok(x, y)) return [x, y];
+    let cand = [[clamp(x, 0, Math.max(0, W - w)), clamp(y, 0, Math.max(0, H - h))]], best = null, bd = Infinity;
+    for (let round = 0; round < 3 && cand.length; round++) {
+      const next = [];
+      for (const [a, b] of cand) {
+        if (ok(a, b)) { const d = Math.hypot(a - x, b - y); if (d < bd) { bd = d; best = [a, b]; } continue; }
+        for (const q of B) {
+          if (!(a < q[2] && a + w > q[0] && b < q[3] && b + h > q[1])) continue;
+          for (const [c, d] of [[a, q[3]], [a, q[1] - h], [q[0] - w, b], [q[2], b]]) next.push([clamp(c, 0, Math.max(0, W - w)), clamp(d, 0, Math.max(0, H - h))]);
+        }
+      }
+      cand = next.filter(([a, b]) => Math.hypot(a - x, b - y) < bd);
+    }
+    return best || [x, y];
+  }
+
   // ============================================================================================== app.ui
   const ui = {
-    card, closeCard, toast, status, registerToggle, setCount,
+    card, closeCard, toast, status, registerToggle, setCount, clockButton,
     addSearchProvider(fn) { if (typeof fn === "function") providers.push(fn); },
+    addSearchRow(r) { if (r && r.id && typeof r.html === "function") searchRows.push(r); },
     search,
     // extras (optional for other modules)
     showBuilding,
     openPanel: (name) => openPanel(name), closePanel: () => closePanel(),
     focusSearch,
-    pin: (p) => setPin(p ? p.x : null, p && p.y, p && p.z),
+    pin: (p) => setPin(p ? p.x : null, p && p.y, p && p.z, p && p.card),
+    get pinned() { return pin; },        // (read only: labels.js keeps the names clear of it)
     flyTo: flyToGround,
+    addPanel, shareUrl, copyText,
     get theme() { return body.dataset.ui; },
+    chrome, keepClear,
+    pick, get picking() { return !!picker; }, pickPlace, addPlaceAction, placeActions, buildingPlace: (i) => (data.buildings[i] ? buildingPlace(i) : null),
+    topPlace, placeAt,
+    setParam, streetNear,
   };
   app.ui = ui;
   body.classList.add("ui-on");
